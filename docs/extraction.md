@@ -26,9 +26,12 @@ or unavailable. No other monorepo mission moves in this cut.
 
 ## Temporary cutover and package decisions
 
-`ForgeMission.Runner.Contracts` is package-ready as `Katasec.Forge.Runner.Contracts` at version
-`0.1.0`; its public namespace stays `ForgeMission.Runner.Contracts`. The host continues to
-reference the local project and its tests continue to reference the host locally.
+`ForgeMission.Runner.Contracts` is `Katasec.Forge.Runner.Contracts` and the host is
+`Katasec.Forge.Runner`; both start at version `0.1.0`. Their GitHub Actions package workflow builds,
+tests, packs, uploads the two `.nupkg` artifacts, and publishes them to GitHub Packages on a
+`forge-runner-v*` tag or a versioned manual run. Their public namespaces stay unchanged. The host
+continues to reference the local Contracts project and its tests continue to reference the host
+locally.
 
 The temporary local boundary requires both repositories to be direct children of `~/progs`: MCL
 project files resolve `../../../forge-runner/src/...` from their own directories. A standalone MCL

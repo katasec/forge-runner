@@ -7,6 +7,11 @@
     <PackageId>Katasec.Forge.Runner.Contracts</PackageId>
     <Version>0.1.0</Version>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsPackable>true</IsPackable>
+    <Description>Versioned mission-run request, result, progress, artifact, and usage contracts for Forge.</Description>
+    <PackageTags>forge;mission;runner;contracts</PackageTags>
+    <RepositoryUrl>https://github.com/katasec/forge-runner</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
     <!-- Not AOT: this classlib is shared by the ForgeUI web host (JIT) and the runner web host
          (JIT). Both are ASP.NET, not the `forge` CLI, so the AOT rule in CLAUDE.md does not apply.
          STJ source-gen is used anyway for a clean, trim-safe transport contract. -->
