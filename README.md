@@ -2,11 +2,10 @@
 
 Stateless hosted mission execution for Forge.
 
-This first extraction contains the runner host, its versioned transport contract, focused tests,
-the runner image build, and the eight fallback missions baked into that image. It consumes the
-published `Katasec.Forge.Mcl` 0.1.0 packages rather than source projects from the former monorepo.
+This repository owns the runner host, its versioned transport contract, focused tests, the runner
+image build, and the eight fallback missions baked into that image. It consumes the published
+`Katasec.Forge.Mcl` 0.1.0 packages rather than source projects from the former monorepo.
 
-The first cut intentionally does not remove the original source or migrate callers. In particular,
-`ForgeMission.Rooms.Tests` currently project-references Runner and accesses Runner internals for a
-tool-loop test. That test must become a black-box HTTP integration fixture before the monorepo
-Runner source can be removed. See [the extraction record](docs/extraction.md).
+The duplicate Runner source has been removed from `mission-control-language`. During the temporary
+consumer cutover, its Billing, ForgeUI, API, and Rooms test projects source-link to this sibling
+checkout at `~/progs/forge-runner`. See [the extraction record](docs/extraction.md).
