@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="ForgeMission.Runner.Contracts/ForgeMission.Runner.Contracts.csproj" />
+  <Project Path="ForgeMission.Runner/ForgeMission.Runner.csproj" />
+  <Project Path="ForgeMission.Runner.Tests/ForgeMission.Runner.Tests.csproj" />
+</Solution>
