@@ -1,0 +1,8 @@
+<Project>
+  <!-- Applies to every source project: one place to enforce clean builds. -->
+  <PropertyGroup>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Keep symbols embedded with the assembly instead of loose .pdb files. -->
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+</Project>

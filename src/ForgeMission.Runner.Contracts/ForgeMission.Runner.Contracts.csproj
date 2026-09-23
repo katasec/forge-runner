@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>Katasec.Forge.Runner.Contracts</PackageId>
+    <Version>0.1.0</Version>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <!-- Not AOT: this classlib is shared by the ForgeUI web host (JIT) and the runner web host
+         (JIT). Both are ASP.NET, not the `forge` CLI, so the AOT rule in CLAUDE.md does not apply.
+         STJ source-gen is used anyway for a clean, trim-safe transport contract. -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Update="README.md" Pack="true" PackagePath="" />
+  </ItemGroup>
+
+</Project>
