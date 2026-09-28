@@ -2,6 +2,7 @@ using System.Text.Json;
 using ForgeMission.Core.Runtime;
 using ForgeMission.Runner;
 using ForgeMission.Runner.Contracts;
+using ForgeMission.Runner.Conversations;
 using ForgeMission.Serve;
 using Npgsql;
 using OpenTelemetry.Resources;
@@ -49,6 +50,10 @@ Console.Error.WriteLine(registry.All.Count == 0
 
 builder.Services.AddSingleton(registry);
 builder.Services.AddSingleton<MissionRunHandler>();
+
+// Second entry point into the same engine: the durable conversation queue consumer. Registered
+// only when a mission-command listen credential is configured; otherwise the runner is HTTP-only.
+ConversationEntryPoint.AddIfConfigured(builder);
 builder.Services.AddSingleton<IRunnerArtifactStore, RunnerArtifactStore>();
 
 // The runner's re-entrancy snapshots are deliberately isolated from authbilling_db: this tier
