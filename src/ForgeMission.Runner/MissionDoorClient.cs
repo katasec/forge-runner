@@ -1,5 +1,9 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using ForgeMission.Core.Adapters;
 using ForgeMission.Core.Runtime;
+using ForgeMission.Runner.Contracts;
+using ForgeMission.Runner.Settlement;
 using Microsoft.Extensions.AI;
 
 namespace ForgeMission.Runner;
@@ -7,24 +11,48 @@ namespace ForgeMission.Runner;
 /// <summary>
 /// The /v1 wire doors' entry into the mission registry (Phase 42.4 task 2). One instance per
 /// door; each call resolves the wire's <c>model</c> field to a mission (<c>"@grok"</c> /
-/// <c>"grok"</c> → label <c>Grok</c>, case-insensitive), then runs it on a FRESH provider
-/// client + <see cref="MissionChatClient"/> — per-request isolation, mirroring
+/// <c>"grok"</c> → label <c>Grok</c>, case-insensitive), then runs it on a FRESH usage-tracked
+/// provider client + <see cref="MissionChatClient"/> — per-request isolation, mirroring
 /// <see cref="MissionRunHandler"/>. A single-mission registry answers regardless of model
 /// (wire clients like the claude CLI send provider model ids, not mission labels — the
-/// <c>forge claude --container</c> case). Metering/billing wrap at the hosting layer (42.6),
-/// not here; key→mission routing replaces model routing there too.
+/// <c>forge claude --container</c> case). Each door call is one run segment, settled to the
+/// member ForgeAPI put in <see cref="MemberIdHeader"/> when the call ends (Phase 52.1).
 /// </summary>
 internal sealed class MissionDoorClient(
     RunnerRegistry registry,
-    bool fullConversation) : IChatClient
+    bool fullConversation,
+    IHttpContextAccessor http,
+    RunSettlementReporter settlement) : IChatClient
 {
-    public Task<ChatResponse> GetResponseAsync(
+    public async Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default)
-        => BuildMissionClient(options).GetResponseAsync(messages, options, ct);
+    {
+        var call = Begin(options);
+        try
+        {
+            return await call.Client.GetResponseAsync(messages, options, ct);
+        }
+        finally
+        {
+            await SettleAsync(call);
+        }
+    }
 
-    public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
-        IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default)
-        => BuildMissionClient(options).GetStreamingResponseAsync(messages, options, ct);
+    public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages, ChatOptions? options = null, [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        var call = Begin(options);
+        try
+        {
+            await foreach (var update in call.Client.GetStreamingResponseAsync(messages, options, ct))
+                yield return update;
+        }
+        finally
+        {
+            // Also runs when the client disconnects mid-stream: tokens spent so far are settled.
+            await SettleAsync(call);
+        }
+    }
 
     public void Dispose() { }
 
@@ -32,27 +60,30 @@ internal sealed class MissionDoorClient(
 
     // ------------------------------------------------------------------
 
-    private IChatClient BuildMissionClient(ChatOptions? options)
+    private sealed record DoorCall(
+        IChatClient Client, RunnerMission Mission, UsageAccumulator Usage, Stopwatch Clock, Guid? MemberId);
+
+    private DoorCall Begin(ChatOptions? options)
     {
         var mission = ResolveMission(options?.ModelId);
-
-        // Instrumented provider client per request, as in MissionRunHandler (gen_ai.* spans,
-        // sensitive data off). No UsageTrackingChatClient: the /v1 doors are unmetered until
-        // 42.6 wraps them at the hosting layer.
-        IExpertRunner runner = mission.Profile is { } profile
-            ? new DirectExpertRunner(ForgeMission.ChatClients.ChatClients.BuildChatClient(profile)
-                .AsBuilder()
-                .UseOpenTelemetry(sourceName: RunnerTelemetry.SourceName)
-                .Build())
-            : new ExecExpertRunner();
+        var usage = new UsageAccumulator();
+        var runner = RunnerExpertRunnerFactory.Build(mission.Profile, usage);
 
         // No cache argument: a tool continuation on this spec-bound wire uses Core's in-process
         // default. A miss (another replica, a restart) re-runs enrichment rather than answering
         // ungrounded.
-        return new MissionChatClient(
+        var client = new MissionChatClient(
             mission.Ast, mission.Experts, runner, fullConversation,
             webSearch: RunnerWebSearch.Build());
+        return new DoorCall(client, mission, usage, Stopwatch.StartNew(), MemberIdHeader.Read(http.HttpContext));
     }
+
+    private Task SettleAsync(DoorCall call) => settlement.SettleAsync(
+        call.MemberId,
+        Guid.NewGuid().ToString("N"),
+        "0",
+        call.Mission.Label,
+        new RunUsage(call.Usage.InputTokens, call.Usage.OutputTokens, call.Clock.Elapsed.TotalSeconds, call.Mission.Profile?.Model));
 
     private RunnerMission ResolveMission(string? modelId)
     {

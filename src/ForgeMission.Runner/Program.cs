@@ -2,6 +2,7 @@ using System.Text.Json;
 using ForgeMission.Runner;
 using ForgeMission.Runner.Contracts;
 using ForgeMission.Runner.Conversations;
+using ForgeMission.Runner.Settlement;
 using ForgeMission.Serve;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
@@ -48,6 +49,10 @@ Console.Error.WriteLine(registry.All.Count == 0
 
 builder.Services.AddSingleton(registry);
 builder.Services.AddSingleton<MissionRunHandler>();
+builder.Services.AddHttpContextAccessor();
+
+// Every run segment on every entry point is settled through the financial queue (Phase 52.1).
+SettlementEntryPoint.Add(builder);
 
 // Second entry point into the same engine: the durable conversation queue consumer. Registered
 // only when a mission-command listen credential is configured; otherwise the runner is HTTP-only.
@@ -62,12 +67,15 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 // The /v1 wire doors (42.4 task 2): the SAME wire mapping `forge serve` hosts locally, over the
 // same mission registry the /run contract executes — this image IS the one artifact. The wire's
 // model field routes to a mission by label; a single-mission registry answers regardless (the
-// `forge claude --container` case). Unmetered until 42.6 wraps the hosting layer. The
-// spec-bound Claude Code wire can only replay transcripts, so the doors keep Core's own
-// in-process replay cache; the runner owns no cache store (Phase 52.1).
+// `forge claude --container` case). Each door call is metered and settled to the member ForgeAPI
+// sets in X-Forge-Member-Id (Phase 52.1). The spec-bound Claude Code wire can only replay
+// transcripts, so the doors keep Core's own in-process replay cache; the runner owns no cache store.
+MemberIdHeader.UseValidation(app);
+var httpContext = app.Services.GetRequiredService<IHttpContextAccessor>();
+var settlement = app.Services.GetRequiredService<RunSettlementReporter>();
 ForgeServe.MapWires(app, "forge-runner",
-    anthropicDoor: new MissionDoorClient(registry, fullConversation: true),
-    openAiDoor:    new MissionDoorClient(registry, fullConversation: false));
+    anthropicDoor: new MissionDoorClient(registry, fullConversation: true, httpContext, settlement),
+    openAiDoor:    new MissionDoorClient(registry, fullConversation: false, httpContext, settlement));
 
 // The orchestrator binds only handles whose mission is loadable here (e.g. provider key present).
 app.MapGet("/missions", (RunnerRegistry reg) =>

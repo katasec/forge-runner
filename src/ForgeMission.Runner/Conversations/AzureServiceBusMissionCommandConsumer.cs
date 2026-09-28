@@ -1,8 +1,11 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
 using ForgeMission.Core.Adapters;
 using ForgeMission.Core.Runtime;
 using ForgeMission.Conversations.Contracts;
+using ForgeMission.Runner.Contracts;
+using ForgeMission.Runner.Settlement;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -26,7 +29,9 @@ public sealed class AzureServiceBusMissionCommandConsumer(
     ServiceBusClient client,
     ConversationServiceBusOptions options,
     Func<UsageAccumulator, IExpertRunner> runnerFactory,
+    string? model,
     IConversationProgressPublisher publisher,
+    RunSettlementReporter settlement,
     ILogger<AzureServiceBusMissionCommandConsumer> logger)
     : BackgroundService
 {
@@ -118,6 +123,7 @@ public sealed class AzureServiceBusMissionCommandConsumer(
         // across commands (same factory as HTTP /run).
         var usage = new UsageAccumulator();
         var processor = new MissionCommandProcessor(runnerFactory(usage));
+        var clock = Stopwatch.StartNew();
         await processor.ProcessAsync(
             addressable.Command, addressable.TenantId, session,
             saveSessionAsync: saveSessionAsync,
@@ -126,7 +132,19 @@ public sealed class AzureServiceBusMissionCommandConsumer(
         logger.LogInformation(
             "Processed command '{MessageId}' — {InputTokens}+{OutputTokens} tok",
             message.MessageId, usage.InputTokens, usage.OutputTokens);
+        await SettleSegmentAsync(addressable.Command, usage, clock.Elapsed);
     }
+
+    /// <summary>Each command is one segment of its run (segment = command id), so a paused-then-
+    /// resumed turn settles twice. The command carries no member until the Host records the owner
+    /// (Phase 52.1 Task 5); until then the reporter logs the segment as unsettled.</summary>
+    private Task SettleSegmentAsync(ConversationCommand command, UsageAccumulator usage, TimeSpan elapsed) =>
+        settlement.SettleAsync(
+            memberId: null,
+            runId: (command.RunId ?? command.CommandId).ToString("N"),
+            segment: command.CommandId.ToString("N"),
+            missionRef: command.MissionRef,
+            usage: new RunUsage(usage.InputTokens, usage.OutputTokens, elapsed.TotalSeconds, model));
 
     private async Task ProcessDeadLetterAsync(ProcessMessageEventArgs args)
     {

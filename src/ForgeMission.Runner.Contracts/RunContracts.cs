@@ -21,7 +21,14 @@ public sealed record RunRequest(
     // Per-run trust policy hook (39.1: always RunPolicy.Trusted for built-ins).
     string Policy,
     // Input artifacts already copied into the runner's ephemeral scratch store by the orchestrator.
-    IReadOnlyList<RunArtifact>? InputArtifacts = null);
+    IReadOnlyList<RunArtifact>? InputArtifacts = null,
+    // The member this run is billed to. Set only by a trusted internal caller after it has
+    // authenticated the user (ForgeAPI, ForgeUI); a client never builds a RunRequest. Null means the
+    // runner does not settle the run (Phase 52.1).
+    Guid? MemberId = null,
+    // Caller-chosen run id, also the settlement idempotency key: a retried run with the same id
+    // settles once. Null means the runner generates one.
+    string? RunId = null);
 
 /// <summary>Trust policy carried per run. 39.1 sets every built-in to <see cref="Trusted"/>;
 /// <see cref="Restricted"/> is the locked-down profile custom missions get in 39.5.</summary>
@@ -45,6 +52,23 @@ public sealed record RunResponse(
     IReadOnlyList<RunTraceStep> Trace,
     RunUsage                   Usage,
     IReadOnlyList<RunArtifact>? OutputArtifacts = null);
+
+/// <summary>
+/// The settlement fact the runner sends to the financial <c>private-run-settlement</c> queue after
+/// every run segment (Phase 52.1). Billing prices <see cref="Usage"/> and debits
+/// <see cref="MemberId"/> once per <see cref="IdempotencyToken"/>. <see cref="Segment"/> is
+/// <c>"0"</c> for a one-shot run and the command id for a durable-turn segment.
+/// </summary>
+public sealed record RunSettlement(
+    Guid     MemberId,
+    string   RunId,
+    string   Segment,
+    string   MissionRef,
+    RunUsage Usage)
+{
+    /// <summary>The ledger idempotency key and Service Bus message id: <c>{RunId}:{Segment}</c>.</summary>
+    public static string IdempotencyToken(string runId, string segment) => $"{runId}:{segment}";
+}
 
 /// <summary>Artifact metadata passed on the internal runner wire. Bytes travel through raw-byte
 /// upload/download projections, never through this JSON contract.</summary>
@@ -123,6 +147,7 @@ public sealed record MissionArtifactInputCapability(
 [JsonSerializable(typeof(RunResponse))]
 [JsonSerializable(typeof(RunArtifact))]
 [JsonSerializable(typeof(RunStreamEvent))]
+[JsonSerializable(typeof(RunSettlement))]
 [JsonSerializable(typeof(IReadOnlyList<MissionInfo>))]
 [JsonSerializable(typeof(MissionInfo))]
 [JsonSerializable(typeof(MissionArtifactCapabilities))]

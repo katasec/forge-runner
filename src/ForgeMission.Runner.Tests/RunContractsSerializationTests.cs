@@ -53,4 +53,32 @@ public sealed class RunContractsSerializationTests
         Assert.DoesNotContain("toolUse", json, StringComparison.OrdinalIgnoreCase);
         Assert.Equal("answer", JsonSerializer.Deserialize(json, RunContractsContext.Default.RunResponse)!.AgentText);
     }
+
+    [Fact]
+    public void Billing_fields_round_trip_and_are_optional_for_older_callers()
+    {
+        var member = Guid.NewGuid();
+        var request = new RunRequest("vanilla", "hi", null, RunPolicy.Trusted, MemberId: member, RunId: "client-token-1");
+
+        var roundTripped = JsonSerializer.Deserialize(
+            JsonSerializer.Serialize(request, RunContractsContext.Default.RunRequest), RunContractsContext.Default.RunRequest)!;
+        var older = JsonSerializer.Deserialize(
+            """{"missionLabel":"vanilla","goal":"hi","vars":null,"policy":"trusted"}""", RunContractsContext.Default.RunRequest)!;
+
+        Assert.Equal(member, roundTripped.MemberId);
+        Assert.Equal("client-token-1", roundTripped.RunId);
+        Assert.Null(older.MemberId);
+        Assert.Null(older.RunId);
+    }
+
+    [Fact]
+    public void Settlement_round_trips_and_its_token_is_run_and_segment()
+    {
+        var settlement = new RunSettlement(Guid.NewGuid(), "run-1", "0", "Forge", new RunUsage(10, 20, 1.5, "gpt-4o"));
+
+        var json = JsonSerializer.Serialize(settlement, RunContractsContext.Default.RunSettlement);
+
+        Assert.Equal(settlement, JsonSerializer.Deserialize(json, RunContractsContext.Default.RunSettlement));
+        Assert.Equal("run-1:0", RunSettlement.IdempotencyToken("run-1", "0"));
+    }
 }

@@ -5,6 +5,7 @@ using ForgeMission.Core.Adapters;
 using ForgeMission.Core.Runtime;
 using ForgeMission.Parser;
 using ForgeMission.Runner.Contracts;
+using ForgeMission.Runner.Settlement;
 
 namespace ForgeMission.Runner;
 
@@ -18,6 +19,7 @@ namespace ForgeMission.Runner;
 internal sealed class MissionRunHandler(
     RunnerRegistry registry,
     IRunnerArtifactStore artifacts,
+    RunSettlementReporter settlement,
     ILogger<MissionRunHandler> logger,
     Func<RunnerMission, UsageAccumulator, IExpertRunner>? runnerFactory = null)
 {
@@ -166,6 +168,11 @@ internal sealed class MissionRunHandler(
             OutputTokens:   accumulator.OutputTokens,
             ComputeSeconds: stopwatch.Elapsed.TotalSeconds,
             Model:          mission.Profile?.Model);
+
+        // One-shot run = one segment "0". Settled before artifact collection so a copy failure
+        // cannot skip the debit for provider tokens already spent.
+        await settlement.SettleAsync(
+            request.MemberId, request.RunId ?? Guid.NewGuid().ToString("N"), "0", request.MissionLabel, usage);
 
         var outputs = await workspace.CollectOutputsAsync(artifacts, ct);
 

@@ -28,10 +28,15 @@ Provider-backed compute and mission loading must be isolated from presentation a
   this build's informational version and the mission package hash at pause; a resume against
   either one changed fails the run explicitly). Enabled only when `ConversationServiceBus` carries a
   mission-command listen credential; otherwise the runner is HTTP-only.
+- Settlement ([Settlement](Settlement/RunSettlementReporter.cs)): after every run segment on every
+  entry point (`/run`, `/run/stream`, each `/v1` door call, each durable command) it sends a
+  `RunSettlement` `{MemberId, RunId, Segment, MissionRef, Usage}` to the financial
+  `private-run-settlement` queue. Enabled by `Settlement:FullyQualifiedNamespace` +
+  `Settlement:QueueName` (managed identity only); absent, settlement is disabled.
 
 ## Does not own
 
-- Caller identity, Rooms context/membership, platform-key authentication, or debit/grant policy.
+- Caller identity, Rooms context/membership, platform-key authentication, or pricing/debit/grant policy (Billing prices and debits the settlement).
 - Durable conversation sequencing, HTTP/SSE, or Conversation Table/Blob state (the Conversation Host owns them), Desktop/Application stores, or Bob’s local capability authorization/execution.
 
 ## Change admission
@@ -58,6 +63,7 @@ flowchart LR
   Runner -->|artifact bytes| Artifacts[Runner artifact store]
   Host[Conversation Host] -->|mission-command, session ordered| Runner
   Runner -->|conversation-progress, stable event ID| Host
+  Runner -->|private-run-settlement| Billing[Billing service]
 ```
 
 ## Important flows and constraints
@@ -67,6 +73,8 @@ flowchart LR
 - The `/v1` wire doors (spec-bound Claude Code / OpenAI wires) keep Core's in-process transcript-replay cache; a miss re-runs enrichment.
 - `/run/stream` keeps long-lived execution observable with heartbeats; it does not create a durable run history.
 - A durable command is completed only after its progress fact is broker-accepted; redelivery reuses deterministic IDs. A requested local tool is a progress fact for the Host/client flow, never permission to reach a Desktop capability.
+- The member to bill arrives only from a trusted internal caller: `RunRequest.MemberId` (ForgeAPI, ForgeUI) or the `X-Forge-Member-Id` header on `/v1`, which ForgeAPI strips from the client request and sets after authentication; a malformed header is a 400. No member means no settlement (logged). A failed settlement send is logged at error and the caller still gets its answer.
+- A durable command is one segment (segment = command id). Until the Host records the owner (Phase 52.1 Task 5), durable segments are logged as unsettled.
 - A runtime queue fault never stops the web host: `/run` keeps serving. Incomplete Service Bus or default-provider configuration fails startup.
 
 ## Related documentation
