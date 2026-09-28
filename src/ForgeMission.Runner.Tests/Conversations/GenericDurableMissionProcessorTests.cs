@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using ForgeMission.Runner.Conversations;
 using ForgeMission.Conversations.Contracts;
 using ForgeMission.Core.Runtime;
@@ -67,8 +68,13 @@ public sealed class GenericDurableMissionProcessorTests
         Assert.Equal(WorkerSessionPhase.WaitingForHands, state.Phase);
         Assert.NotNull(request.MissionHandsRequest);
         Assert.Equal("provider-call", request.MissionHandsRequest!.ProviderToolCallId);
-        Assert.DoesNotContain("providerMessages", request.MissionHandsRequest.OpaqueContinuation, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("originalMessages", request.MissionHandsRequest.OpaqueContinuation, StringComparison.OrdinalIgnoreCase);
+        Assert.False(string.IsNullOrWhiteSpace(request.OpaqueContinuation));
+        Assert.DoesNotContain("providerMessages", request.OpaqueContinuation, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("originalMessages", request.OpaqueContinuation, StringComparison.OrdinalIgnoreCase);
+        // The client-facing request carries no continuation; only the internal progress fact does.
+        var requestJson = JsonSerializer.Serialize(request.MissionHandsRequest, ConversationContractsJsonContext.Default.MissionToolRequest);
+        Assert.DoesNotContain(request.OpaqueContinuation!, requestJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("continuation", requestJson, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -93,14 +99,14 @@ public sealed class GenericDurableMissionProcessorTests
         var initialProgress = new List<ConversationProgress>();
         var waiting = await processor.ProcessAsync(start, "dev", null, (_, _) => Task.CompletedTask,
             (progress, _, _) => { initialProgress.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
-        var request = Assert.Single(initialProgress, progress => progress.Kind == ConversationEventKind.MissionHandsRequested)
-            .MissionHandsRequest!;
+        var paused = Assert.Single(initialProgress, progress => progress.Kind == ConversationEventKind.MissionHandsRequested);
+        var request = paused.MissionHandsRequest!;
         var resume = start with
         {
             CommandId = ConversationDeterministicIds.MissionHandsContinuation(request.ToolRequestId),
             Kind = ConversationCommandKind.ContinueAfterTool,
             ToolResult = new ConversationToolResult(request.ToolRequestId, "file contents", false),
-            OpaqueContinuation = request.OpaqueContinuation,
+            OpaqueContinuation = paused.OpaqueContinuation,
             ProviderToolCallId = request.ProviderToolCallId,
         };
         var resumedProgress = new List<ConversationProgress>();
@@ -234,13 +240,14 @@ public sealed class GenericDurableMissionProcessorTests
         var progress = new List<ConversationProgress>();
         var waiting = await processor.ProcessAsync(start, "dev", null, (_, _) => Task.CompletedTask,
             (p, _, _) => { progress.Add(p); return Task.CompletedTask; }, CancellationToken.None);
-        var request = Assert.Single(progress, p => p.Kind == ConversationEventKind.MissionHandsRequested).MissionHandsRequest!;
+        var paused = Assert.Single(progress, p => p.Kind == ConversationEventKind.MissionHandsRequested);
+        var request = paused.MissionHandsRequest!;
         var resume = start with
         {
             CommandId = ConversationDeterministicIds.MissionHandsContinuation(request.ToolRequestId),
             Kind = ConversationCommandKind.ContinueAfterTool,
             ToolResult = new ConversationToolResult(request.ToolRequestId, "file contents", false),
-            OpaqueContinuation = request.OpaqueContinuation,
+            OpaqueContinuation = paused.OpaqueContinuation,
             ProviderToolCallId = request.ProviderToolCallId,
         };
         return (resume, waiting, request);

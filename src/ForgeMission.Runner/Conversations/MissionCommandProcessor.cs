@@ -175,12 +175,15 @@ public sealed class MissionCommandProcessor(IExpertRunner defaultRunner, string?
         var requestId = ConversationDeterministicIds.MissionHandsRequest(command.ConversationId, command.CommandId, state.NextProgressOrdinal);
         var request = new MissionToolRequest(requestId, command.ConversationId, command.CommandId,
             string.Join('/', pause.MissionPath), pause.ExpertName, pause.ToolCall.CallId, pause.ToolCall.Name,
-            pause.ToolCall.Arguments, pause.Continuation.Payload);
+            pause.ToolCall.Arguments);
         state = state with { Phase = WorkerSessionPhase.WaitingForHands, OpaqueContinuation = pause.Continuation.Payload,
             EngineVersion = _engineVersion };
         await save(state, ct);
         var progress = Progress(command, state.NextProgressOrdinal, ConversationEventKind.MissionHandsRequested,
-            ConversationParticipant.Forge, attempt: pause.Attempt, missionHandsRequest: request) with { EventId = requestId };
+            ConversationParticipant.Forge, attempt: pause.Attempt, missionHandsRequest: request)
+            // The continuation rides the internal progress fact only; the Host keeps it and never
+            // puts it on the client-facing request (Phase 52.1).
+            with { EventId = requestId, OpaqueContinuation = pause.Continuation.Payload };
         return await send(state, progress, ct);
     }
 
