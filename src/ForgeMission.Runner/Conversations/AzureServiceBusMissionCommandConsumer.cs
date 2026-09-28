@@ -136,11 +136,11 @@ public sealed class AzureServiceBusMissionCommandConsumer(
     }
 
     /// <summary>Each command is one segment of its run (segment = command id), so a paused-then-
-    /// resumed turn settles twice. The command carries no member until the Host records the owner
-    /// (Phase 52.1 Task 5); until then the reporter logs the segment as unsettled.</summary>
+    /// resumed turn settles twice. The Host stamps every command with the conversation's owner
+    /// (Phase 52.1 Task 5); a historic command with no member is logged as unsettled.</summary>
     private Task SettleSegmentAsync(ConversationCommand command, UsageAccumulator usage, TimeSpan elapsed) =>
         settlement.SettleAsync(
-            memberId: null,
+            memberId: command.MemberId,
             runId: (command.RunId ?? command.CommandId).ToString("N"),
             segment: command.CommandId.ToString("N"),
             missionRef: command.MissionRef,

@@ -74,7 +74,7 @@ flowchart LR
 - `/run/stream` keeps long-lived execution observable with heartbeats; it does not create a durable run history.
 - A durable command is completed only after its progress fact is broker-accepted; redelivery reuses deterministic IDs. A requested local tool is a progress fact for the Host/client flow, never permission to reach a Desktop capability.
 - The member to bill arrives only from a trusted internal caller: `RunRequest.MemberId` (ForgeAPI, ForgeUI) or the `X-Forge-Member-Id` header on `/v1`, which ForgeAPI strips from the client request and sets after authentication; a malformed header is a 400. No member means no settlement (logged). A failed settlement send is logged at error and the caller still gets its answer.
-- A durable command is one segment (segment = command id). Until the Host records the owner (Phase 52.1 Task 5), durable segments are logged as unsettled.
+- A durable command is one segment (segment = command id), settled to `ConversationCommand.MemberId`, which the Conversation Host stamps from the conversation's owner. A paused-then-resumed turn therefore settles twice under one run id. A historic command with no member is logged as unsettled.
 - A runtime queue fault never stops the web host: `/run` keeps serving. Incomplete Service Bus or default-provider configuration fails startup.
 
 ## Related documentation
