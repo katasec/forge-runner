@@ -12,14 +12,13 @@ namespace ForgeMission.Runner;
 /// Executes a mission run for one <see cref="RunRequest"/> and shapes the result into a
 /// <see cref="RunResponse"/>. This is the extracted core of ForgeUI's old <c>MissionService</c>:
 /// terminal-result projection and trust logic, now running container-side and emitting cost signals.
-/// Stateless — one instance is fine for the whole (concurrent) process; per-run state lives in
+/// Stateless one-shot: no history, no tool declarations, no pause — tool loops are durable-only. — one instance is fine for the whole (concurrent) process; per-run state lives in
 /// locals and a per-run <see cref="UsageAccumulator"/>.
 /// </summary>
 internal sealed class MissionRunHandler(
     RunnerRegistry registry,
     IRunnerArtifactStore artifacts,
     ILogger<MissionRunHandler> logger,
-    IEnrichmentCache enrichmentCache,
     Func<RunnerMission, UsageAccumulator, IExpertRunner>? runnerFactory = null)
 {
     /// <summary>Emit a keep-alive if no step-progress event has flowed for this long, so the long
@@ -121,15 +120,6 @@ internal sealed class MissionRunHandler(
 
         var decl = mission.Ast.Declarations.OfType<MissionDeclaration>().First();
         var vars = BuildVars(request, decl, workspace);
-        var agentTurn = request.History is not null || request.Tools is not null;
-        var messages = agentTurn
-            ? RunnerToolTurnMapper.ToChatMessages(request.History, request.Goal)
-            : null;
-        var continuation = messages is null
-            ? null
-            : await ToolContinuationGate.ApplyAsync(
-                messages, vars, decl.Params.FirstOrDefault() ?? "goal", request.Goal, enrichmentCache, ct);
-
         var options = new PipelineRunOptions(
             decl.Name,
             vars,
@@ -137,10 +127,6 @@ internal sealed class MissionRunHandler(
             // Unchanged by Task 3 — Scout's own synchronous IProgress callback, not a trace fact.
             OnSearchProgress: sp => onProgress?.Invoke(
                 new RunProgress("WebSearch", sp.Kind, sp.Detail, sp.ResultCount)),
-            ContextObjects: messages is null ? null : RunnerToolTurnMapper.ToContextObjects(messages),
-            Tools: RunnerToolTurnMapper.ToTools(request.Tools),
-            StartAtAgent: continuation?.StartAtAgent ?? false,
-            OnPreAgentComplete: continuation?.OnPreAgentComplete,
             // Awaited pipeline trace sink (Phase 43.16 Task 3), replacing the removed
             // OnStepStart/OnStepComplete callbacks. Deltas/tool-request facts are ignored here —
             // they are for the durable Worker path (Task 5), not this buffered/streaming Runner
@@ -171,9 +157,9 @@ internal sealed class MissionRunHandler(
             .RunAsync(mission.Ast, mission.Experts, options, ct);
         stopwatch.Stop();
 
-        var toolUse   = RunnerToolTurnMapper.ToToolUse(result.ToolCalls);
-        var verified  = toolUse is null && result.Status == MissionStatus.Pass;
-        var agentText = toolUse is null ? BuildAgentText(trace, result) : string.Empty;
+        // A one-shot run declares no tools, so it never pauses: the pipeline result is terminal.
+        var verified  = result.Status == MissionStatus.Pass;
+        var agentText = BuildAgentText(trace, result);
 
         var usage = new RunUsage(
             InputTokens:    accumulator.InputTokens,
@@ -195,8 +181,7 @@ internal sealed class MissionRunHandler(
             RetryCount: result.Attempts - 1,
             Trace:      trace,
             Usage:      usage,
-            OutputArtifacts: outputs,
-            ToolUse: toolUse);
+            OutputArtifacts: outputs);
     }
 
     // Fresh usage-tracked runner per request → isolated token counts under concurrency.

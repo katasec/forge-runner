@@ -3,95 +3,54 @@ using ForgeMission.Runner.Contracts;
 
 namespace ForgeMission.Runner.Tests;
 
-/// <summary>Agent-turn fields use the source-generated runner-contract wire context.</summary>
+/// <summary>The one-shot run wire uses the source-generated runner-contract context.</summary>
 public sealed class RunContractsSerializationTests
 {
     [Fact]
-    public void Agent_turn_request_round_trips_through_contracts_context()
+    public void One_shot_request_round_trips_through_contracts_context()
     {
         var request = new RunRequest(
             MissionLabel: "vanilla",
-            Goal: "Read the file",
-            Vars: null,
+            Goal: "Summarise the file",
+            Vars: new Dictionary<string, string> { ["mode"] = "brief" },
             Policy: RunPolicy.Trusted,
-            History:
-            [
-                new TurnMessage
-                {
-                    Role = "assistant",
-                    Content =
-                    [
-                        new TurnContent
-                        {
-                            Type = "tool_use",
-                            ToolUseId = "call-1",
-                            ToolName = "Read",
-                            ToolInput = ParseElement("""{"path":"notes.txt"}""")
-                        },
-                        new TurnContent
-                        {
-                            Type = "tool_result",
-                            ToolUseId = "call-1",
-                            ToolResult = "mission notes"
-                        }
-                    ]
-                }
-            ],
-            Tools:
-            [
-                new MissionToolDecl
-                {
-                    Name = "Read",
-                    Description = "Read a workspace file",
-                    InputSchema = ParseElement("""{"type":"object","required":["path"]}""")
-                }
-            ]);
+            InputArtifacts: [new RunArtifact("a-1", "notes.txt", "text/plain", 12, "abc", "input")]);
 
         var json = JsonSerializer.Serialize(request, RunContractsContext.Default.RunRequest);
-        var roundTripped = JsonSerializer.Deserialize(json, RunContractsContext.Default.RunRequest);
+        var roundTripped = JsonSerializer.Deserialize(json, RunContractsContext.Default.RunRequest)!;
 
-        Assert.Contains("\"History\"", json, StringComparison.Ordinal);
-        Assert.Contains("\"Tools\"", json, StringComparison.Ordinal);
-        Assert.NotNull(roundTripped);
-        var history = Assert.Single(roundTripped.History!);
-        var toolUse = history.Content[0];
-        Assert.Equal("assistant", history.Role);
-        Assert.Equal("tool_use", toolUse.Type);
-        Assert.Equal("notes.txt", toolUse.ToolInput!.Value.GetProperty("path").GetString());
-        Assert.Equal("mission notes", history.Content[1].ToolResult);
-        Assert.Equal("Read", Assert.Single(roundTripped.Tools!).Name);
+        Assert.Equal("vanilla", roundTripped.MissionLabel);
+        Assert.Equal("brief", roundTripped.Vars!["mode"]);
+        Assert.Equal("notes.txt", Assert.Single(roundTripped.InputArtifacts!).Name);
+        Assert.DoesNotContain("history", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("tools", json, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public void Tool_use_response_round_trips_through_contracts_context()
+    public void Removed_replay_fields_from_an_older_caller_are_ignored_not_honoured()
     {
-        var response = new RunResponse(
-            AgentText: "",
-            Verified: false,
-            StepCount: 1,
-            RetryCount: 0,
-            Trace: [],
-            Usage: new RunUsage(0, 0, 0, null),
-            ToolUse:
-            [
-                new ToolUseCall
-                {
-                    Id = "call-1",
-                    Name = "Read",
-                    Arguments = ParseElement("""{"path":"notes.txt"}""")
-                }
-            ]);
+        const string legacy = """
+            {"missionLabel":"vanilla","goal":"hi","vars":null,"policy":"trusted",
+             "history":[{"role":"user","content":[{"type":"text","text":"earlier"}]}],
+             "tools":[{"name":"Read","description":"Read a file.","inputSchema":{}}]}
+            """;
 
-        var json = JsonSerializer.Serialize(response, RunContractsContext.Default.RunResponse);
-        var roundTripped = JsonSerializer.Deserialize(json, RunContractsContext.Default.RunResponse);
+        var request = JsonSerializer.Deserialize(legacy, RunContractsContext.Default.RunRequest)!;
 
-        Assert.Contains("\"ToolUse\"", json, StringComparison.Ordinal);
-        Assert.NotNull(roundTripped);
-        var toolUse = Assert.Single(roundTripped.ToolUse!);
-        Assert.Equal("call-1", toolUse.Id);
-        Assert.Equal("Read", toolUse.Name);
-        Assert.Equal("notes.txt", toolUse.Arguments.GetProperty("path").GetString());
+        Assert.Equal("hi", request.Goal);
+        var json = JsonSerializer.Serialize(request, RunContractsContext.Default.RunRequest);
+        Assert.DoesNotContain("earlier", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("Read", json, StringComparison.Ordinal);
     }
 
-    private static JsonElement ParseElement(string json) => JsonDocument.Parse(json).RootElement.Clone();
+    [Fact]
+    public void Response_carries_no_tool_use_slot()
+    {
+        var response = new RunResponse("answer", true, 1, 0, [], new RunUsage(1, 2, 0.1, "gpt"));
+
+        var json = JsonSerializer.Serialize(response, RunContractsContext.Default.RunResponse);
+
+        Assert.DoesNotContain("toolUse", json, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("answer", JsonSerializer.Deserialize(json, RunContractsContext.Default.RunResponse)!.AgentText);
+    }
 }

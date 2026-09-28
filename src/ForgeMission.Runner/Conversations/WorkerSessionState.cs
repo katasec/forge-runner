@@ -18,7 +18,9 @@ public sealed record WorkerSessionState(
     int NextProgressOrdinal,
     string? PendingProgressJson,
     string? PackageHash = null,
-    string? OpaqueContinuation = null);
+    string? OpaqueContinuation = null,
+    // The runner build a continuation was saved under (R3); a resume on another build fails.
+    string? EngineVersion = null);
 
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
 [JsonSerializable(typeof(WorkerSessionState))]
