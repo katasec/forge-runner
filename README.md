@@ -1,6 +1,8 @@
 # forge-runner
 
-Stateless hosted mission execution for Forge.
+Stateless hosted mission execution for Forge. One image serves two thin entry points into the
+same engine: HTTP `/run` and, when a mission-command listen credential is configured, the durable
+conversation queue consumer (formerly the Conversation Worker).
 
 This repository owns the runner host, its versioned transport contract, focused tests, the runner
 image build, and the eight fallback missions baked into that image. It consumes the published

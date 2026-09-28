@@ -5,7 +5,6 @@ using ForgeMission.Core.Adapters;
 using ForgeMission.Core.Runtime;
 using ForgeMission.Parser;
 using ForgeMission.Runner.Contracts;
-using Microsoft.Extensions.AI;
 
 namespace ForgeMission.Runner;
 
@@ -200,18 +199,9 @@ internal sealed class MissionRunHandler(
             ToolUse: toolUse);
     }
 
+    // Fresh usage-tracked runner per request → isolated token counts under concurrency.
     private static IExpertRunner BuildRunner(RunnerMission mission, UsageAccumulator accumulator)
-    {
-        if (mission.Profile is not { } profile)
-            return new ExecExpertRunner();
-
-        // Fresh usage-tracked runner per request → isolated token counts under concurrency.
-        var instrumented = ForgeMission.ChatClients.ChatClients.BuildChatClient(profile)
-            .AsBuilder()
-            .UseOpenTelemetry(sourceName: RunnerTelemetry.SourceName)
-            .Build();
-        return new DirectExpertRunner(new UsageTrackingChatClient(instrumented, accumulator));
-    }
+        => RunnerExpertRunnerFactory.Build(mission.Profile, accumulator);
 
     private static Dictionary<string, string> BuildVars(
         RunRequest request,

@@ -36,6 +36,11 @@
     <PackageReference Include="Katasec.Forge.Mcl.MissionRegistry" Version="0.1.0" />
     <PackageReference Include="Katasec.Forge.Mcl.Scout" Version="0.1.0" />
     <PackageReference Include="Katasec.Forge.Mcl.ChatClients" Version="0.1.0" />
+    <!-- Durable conversation entry point (moved from the former Conversation Worker): the shared
+         conversation contract plus the Service Bus SDK and DefaultAzureCredential. -->
+    <PackageReference Include="Katasec.Forge.Conversations.Contracts" Version="0.1.0" />
+    <PackageReference Include="Azure.Identity" Version="1.21.0" />
+    <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.20.2" />
     <!-- Raw ADO.NET Postgres for the runner-owned enrichment cache. No EF: cache data stays
          isolated from authbilling_db and the implementation remains trim/AOT-friendly. -->
     <PackageReference Include="Npgsql" Version="10.0.3" />
