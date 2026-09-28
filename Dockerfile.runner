@@ -14,11 +14,19 @@
 #
 #   NUGET_AUTH_TOKEN=<gh read:packages PAT> \
 #   docker buildx build --secret id=nuget_token,env=NUGET_AUTH_TOKEN \
+#     --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" \
 #     -f Dockerfile.runner -t forge-runner:local .
+#
+# SOURCE_REVISION is required: .git is not in the build context, and the runner's informational
+# version (git SHA included) is the engine version a saved durable continuation records. Without it
+# every build would claim the same engine and a resume could cross builds (Phase 52.1).
 
 # ---- build --------------------------------------------------------------------------------
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
+
+ARG SOURCE_REVISION
+RUN test -n "$SOURCE_REVISION" || { echo "SOURCE_REVISION build-arg (git SHA) is required." >&2; exit 1; }
 
 COPY nuget.config ./
 COPY src/ ./src/
@@ -26,7 +34,7 @@ COPY src/ ./src/
 RUN --mount=type=secret,id=nuget_token \
     NUGET_AUTH_TOKEN="$(cat /run/secrets/nuget_token)" \
     dotnet publish src/ForgeMission.Runner/ForgeMission.Runner.csproj -c Release -o /app/publish \
-      /p:UseAppHost=false /p:PublishAot=false
+      /p:UseAppHost=false /p:PublishAot=false /p:SourceRevisionId="$SOURCE_REVISION"
 
 # ---- runtime ------------------------------------------------------------------------------
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime

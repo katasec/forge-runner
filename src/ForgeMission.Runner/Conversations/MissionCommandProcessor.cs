@@ -7,11 +7,15 @@ namespace ForgeMission.Runner.Conversations;
 /// <summary>
 /// SDK-independent generic command processor. The only recovery state is one command boundary
 /// plus a one-fact outbox. A redelivery after the provider boundary is terminally Interrupted;
-/// it never recreates a provider request from a transcript.
+/// it never recreates a provider request from a transcript. A saved continuation records the
+/// engine build and mission package it paused under; a resume against either one changed, or any
+/// other unusable continuation, fails the run explicitly — it never resumes on a different version
+/// and never ends silently.
 /// </summary>
-public sealed class MissionCommandProcessor(IExpertRunner defaultRunner)
+public sealed class MissionCommandProcessor(IExpertRunner defaultRunner, string? engineVersion = null)
 {
     private readonly GenericDurableMissionExecutor _executor = new(defaultRunner);
+    private readonly string _engineVersion = engineVersion ?? RunnerBuild.Version;
     private sealed class WorkerOutboxFailureException(Exception inner) : Exception(inner.Message, inner);
 
     public async Task<WorkerSessionState> ProcessAsync(
@@ -104,11 +108,16 @@ public sealed class MissionCommandProcessor(IExpertRunner defaultRunner)
         Func<WorkerSessionState, CancellationToken, Task> save,
         Func<WorkerSessionState, ConversationProgress, CancellationToken, Task<WorkerSessionState>> send, CancellationToken ct)
     {
-        if (session is null || session.Phase != WorkerSessionPhase.WaitingForHands || session.RunId != command.RunId ||
-            command.Launch?.Package is null || command.ToolResult is null || string.IsNullOrWhiteSpace(command.OpaqueContinuation) ||
-            string.IsNullOrWhiteSpace(command.ProviderToolCallId))
-            return session ?? new WorkerSessionState(command.CommandId, command.RunId, WorkerSessionPhase.Terminal, 0, null);
-        var state = session with { CurrentCommandId = command.CommandId, Phase = WorkerSessionPhase.ExecutingProvider, OpaqueContinuation = null };
+        var rejection = ContinuationRejection(command, session);
+        if (rejection is not null)
+        {
+            var failing = (session ?? new WorkerSessionState(command.CommandId, command.RunId, WorkerSessionPhase.ExecutingProvider, 0, null))
+                with { CurrentCommandId = command.CommandId, RunId = command.RunId, Phase = WorkerSessionPhase.ExecutingProvider, OpaqueContinuation = null };
+            await save(failing, ct);
+            return await CompleteAsync(command, failing,
+                new MissionResult(command.MissionRef, string.Empty, MissionStatus.Fail, rejection), send, save, ct);
+        }
+        var state = session! with { CurrentCommandId = command.CommandId, Phase = WorkerSessionPhase.ExecutingProvider, OpaqueContinuation = null };
         await save(state, ct);
         async Task Trace(PipelineTraceEvent trace, CancellationToken innerCt)
         {
@@ -126,15 +135,40 @@ public sealed class MissionCommandProcessor(IExpertRunner defaultRunner)
             if (fact is not null) state = await send(state, fact, innerCt);
         }
         MissionResult result;
-        try { result = await _executor.ResumeAsync(command.Launch.Package, command.Launch.Profile, command.OpaqueContinuation,
-            command.ProviderToolCallId, command.ToolResult, Trace, ct); }
+        try { result = await _executor.ResumeAsync(command.Launch!.Package!, command.Launch.Profile, command.OpaqueContinuation!,
+            command.ProviderToolCallId!, command.ToolResult!, Trace, ct); }
         catch (Exception exception) when (!ct.IsCancellationRequested && exception is not WorkerOutboxFailureException)
         { result = new MissionResult(command.MissionRef, string.Empty, MissionStatus.Fail, exception.Message); }
+        if (result.Failure is { } failure and (PipelineFailure.InvalidContinuation or PipelineFailure.DuplicateContinuation
+                or PipelineFailure.LateContinuation))
+            result = result with { FailReason = $"Continuation rejected ({failure}); retry the turn." };
         if (result.Pause is { } pause) return await PauseAsync(command, state, pause, send, save, ct);
         return await CompleteAsync(command, state, result, send, save, ct);
     }
 
-    private static async Task<WorkerSessionState> PauseAsync(ConversationCommand command, WorkerSessionState state,
+    // Every reason a ContinueAfterTool command cannot resume, or null when it can. Each one fails
+    // the run with an explicit reason; the runner never resumes on a changed engine or package.
+    private string? ContinuationRejection(ConversationCommand command, WorkerSessionState? session)
+    {
+        if (session is null)
+            return "Continuation rejected: no paused run is recorded for this conversation; retry the turn.";
+        if (session.Phase != WorkerSessionPhase.WaitingForHands)
+            return $"Continuation rejected: the run is not waiting for a tool result (phase {session.Phase}); retry the turn.";
+        if (session.RunId != command.RunId)
+            return "Continuation rejected: the tool result belongs to a different run; retry the turn.";
+        if (command.Launch?.Package is null || command.ToolResult is null ||
+            string.IsNullOrWhiteSpace(command.OpaqueContinuation) || string.IsNullOrWhiteSpace(command.ProviderToolCallId))
+            return "Continuation rejected: the resume command is missing its package, tool result, continuation, or tool call id; retry the turn.";
+        if (!string.Equals(session.PackageHash, command.Launch.Package.PackageHash, StringComparison.Ordinal))
+            return $"Continuation version mismatch: paused under mission package {session.PackageHash ?? "(none)"}, " +
+                   $"resumed with {command.Launch.Package.PackageHash}; retry the turn.";
+        if (!string.Equals(session.EngineVersion, _engineVersion, StringComparison.Ordinal))
+            return $"Continuation version mismatch: paused under engine {session.EngineVersion ?? "(none)"}, " +
+                   $"resumed on {_engineVersion}; retry the turn.";
+        return null;
+    }
+
+    private async Task<WorkerSessionState> PauseAsync(ConversationCommand command, WorkerSessionState state,
         PipelineToolPause pause, Func<WorkerSessionState, ConversationProgress, CancellationToken, Task<WorkerSessionState>> send,
         Func<WorkerSessionState, CancellationToken, Task> save, CancellationToken ct)
     {
@@ -142,7 +176,8 @@ public sealed class MissionCommandProcessor(IExpertRunner defaultRunner)
         var request = new MissionToolRequest(requestId, command.ConversationId, command.CommandId,
             string.Join('/', pause.MissionPath), pause.ExpertName, pause.ToolCall.CallId, pause.ToolCall.Name,
             pause.ToolCall.Arguments, pause.Continuation.Payload);
-        state = state with { Phase = WorkerSessionPhase.WaitingForHands, OpaqueContinuation = pause.Continuation.Payload };
+        state = state with { Phase = WorkerSessionPhase.WaitingForHands, OpaqueContinuation = pause.Continuation.Payload,
+            EngineVersion = _engineVersion };
         await save(state, ct);
         var progress = Progress(command, state.NextProgressOrdinal, ConversationEventKind.MissionHandsRequested,
             ConversationParticipant.Forge, attempt: pause.Attempt, missionHandsRequest: request) with { EventId = requestId };

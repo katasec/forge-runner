@@ -14,8 +14,8 @@ the local projects in this repository.
 ## Locked boundary
 
 `ForgeMission.Runner` and `ForgeMission.Runner.Contracts` are owned here. Runner is a Tier-2
-internal execution service. Its only Tier-3 state is the runner-owned enrichment cache; it never
-receives Rooms or billing-database credentials. Caller identity, membership, platform keys, and
+internal execution service. It holds no Tier-3 datastore (the enrichment cache was removed in
+Phase 52.1); it never receives Rooms or billing-database credentials. Caller identity, membership, platform keys, and
 ledger decisions remain outside this repository. Cross-context communication is through the
 versioned Runner Contracts package and HTTP, never through a shared datastore.
 

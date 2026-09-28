@@ -1,7 +1,7 @@
 ---
 type: software-component
 title: Mission Runner
-description: Stateless mission-execution host — HTTP /run plus the durable conversation queue entry point — with mission registry, streamed progress, artifacts, and runner-owned cache.
+description: Stateless mission-execution host — HTTP /run plus the durable conversation queue entry point — with mission registry, streamed progress, and artifacts.
 resource: src/ForgeMission.Runner
 tags: [runner, execution, http, missions, service-bus]
 ---
@@ -18,13 +18,15 @@ Provider-backed compute and mission loading must be isolated from presentation a
 
 ## Owns
 
-- `/run`, `/run/stream`, `/missions`, artifact projections, mission registry/loading, execution mapping, and runner-owned enrichment cache.
+- `/run`, `/run/stream`, `/missions`, artifact projections, mission registry/loading, and execution mapping.
 - Provider-backed mission execution and observability for this host; one usage-tracked LLM-client
   factory ([RunnerExpertRunnerFactory](RunnerExpertRunnerFactory.cs)) shared by both entry points.
 - The durable queue entry point ([Conversations](Conversations/ConversationEntryPoint.cs)):
   `mission-command` consumption, Service Bus session recovery state, generic durable package
   execution through one deployment-owned default provider (`ConversationWorker:Default*`), and
-  `conversation-progress` publishing. Enabled only when `ConversationServiceBus` carries a
+  `conversation-progress` publishing, and the version check on a saved continuation (it records
+  this build's informational version and the mission package hash at pause; a resume against
+  either one changed fails the run explicitly). Enabled only when `ConversationServiceBus` carries a
   mission-command listen credential; otherwise the runner is HTTP-only.
 
 ## Does not own
@@ -44,7 +46,7 @@ For caller-side policy, durable conversation state, or local capability work, co
 - [Execution handler](MissionRunHandler.cs), [mission registry](RunnerRegistry.cs), and [artifact store](RunnerArtifactStore.cs)
 - [Durable command processing](Conversations/MissionCommandProcessor.cs) and [generic executor](Conversations/GenericDurableMissionExecutor.cs)
 - [Shared wire](../ForgeMission.Runner.Contracts/README.md)
-- Boundary coverage: [run handling](../ForgeMission.Runner.Tests/MissionRunHandlerTests.cs), [registry](../ForgeMission.Runner.Tests/RunnerRegistryTests.cs), [cache](../ForgeMission.Runner.Tests/PostgresEnrichmentCacheTests.cs), [queue entry point gating and fault containment](../ForgeMission.Runner.Tests/ConversationEntryPointTests.cs), and [durable command processing](../ForgeMission.Runner.Tests/Conversations/GenericDurableMissionProcessorTests.cs)
+- Boundary coverage: [run handling](../ForgeMission.Runner.Tests/MissionRunHandlerTests.cs), [registry](../ForgeMission.Runner.Tests/RunnerRegistryTests.cs), [queue entry point gating and fault containment](../ForgeMission.Runner.Tests/ConversationEntryPointTests.cs), and [durable command processing](../ForgeMission.Runner.Tests/Conversations/GenericDurableMissionProcessorTests.cs)
 
 ## Communicates with
 
@@ -54,15 +56,15 @@ flowchart LR
   Runner -->|RunResponse, NDJSON progress| Caller
   Runner -->|load/run| Core[Core + ChatClients]
   Runner -->|artifact bytes| Artifacts[Runner artifact store]
-  Runner -->|cache only| Cache[Runner PostgreSQL cache]
   Host[Conversation Host] -->|mission-command, session ordered| Runner
   Runner -->|conversation-progress, stable event ID| Host
 ```
 
 ## Important flows and constraints
 
-- The Runner is stateless per run; its cache is isolated runner infrastructure, not `authbilling_db` or Rooms state.
-- Tool-use calls are returned to the caller for execution and continuation; the Runner does not obtain Desktop/Bob capability providers.
+- `/run` is a stateless one-shot: no conversation history, no tool declarations, no pause. The Runner holds no datastore.
+- Tool loops exist only on the durable path: a root-scoped tool pause becomes a progress fact for the Host, which keeps the saved continuation; the Runner never obtains Desktop/Bob capability providers.
+- The `/v1` wire doors (spec-bound Claude Code / OpenAI wires) keep Core's in-process transcript-replay cache; a miss re-runs enrichment.
 - `/run/stream` keeps long-lived execution observable with heartbeats; it does not create a durable run history.
 - A durable command is completed only after its progress fact is broker-accepted; redelivery reuses deterministic IDs. A requested local tool is a progress fact for the Host/client flow, never permission to reach a Desktop capability.
 - A runtime queue fault never stops the web host: `/run` keeps serving. Incomplete Service Bus or default-provider configuration fails startup.

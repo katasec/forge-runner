@@ -130,10 +130,135 @@ public sealed class GenericDurableMissionProcessorTests
         Assert.Equal(ConversationRunStatus.Interrupted, Assert.Single(published).RunStatus);
     }
 
-    private static DurableMissionPackage Package(bool agent = false)
+    [Fact]
+    public async Task Pause_records_the_engine_version_and_package_it_was_saved_under()
+    {
+        var (_, waiting, _) = await PauseAsync("engine-a");
+
+        Assert.Equal("engine-a", waiting.EngineVersion);
+        Assert.Equal(Package(agent: true).PackageHash, waiting.PackageHash);
+    }
+
+    [Fact]
+    public async Task Resume_on_a_different_engine_build_fails_explicitly_without_running_the_mission()
+    {
+        var (resume, waiting, _) = await PauseAsync("engine-a");
+        var published = new List<ConversationProgress>();
+        var processor = new MissionCommandProcessor(new ThrowingExpertRunner(), engineVersion: "engine-b");
+
+        var final = await processor.ProcessAsync(resume, "dev", waiting, (_, _) => Task.CompletedTask,
+            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+
+        AssertExplicitFailure(final, published, "paused under engine engine-a, resumed on engine-b");
+    }
+
+    [Fact]
+    public async Task Resume_with_a_changed_mission_package_fails_explicitly_without_running_the_mission()
+    {
+        var (resume, waiting, _) = await PauseAsync("engine-a");
+        var changed = Package(agent: true, prompt: "{{task}} changed");
+        var mismatched = resume with { Launch = resume.Launch! with { Package = changed } };
+        var published = new List<ConversationProgress>();
+        var processor = new MissionCommandProcessor(new ThrowingExpertRunner(), engineVersion: "engine-a");
+
+        var final = await processor.ProcessAsync(mismatched, "dev", waiting, (_, _) => Task.CompletedTask,
+            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+
+        AssertExplicitFailure(final, published, $"resumed with {changed.PackageHash}");
+    }
+
+    [Fact]
+    public async Task Resume_with_a_corrupt_continuation_fails_explicitly_with_Cores_reason()
+    {
+        var (resume, waiting, _) = await PauseAsync("engine-a");
+        var corrupt = resume with { OpaqueContinuation = "{\"not\":\"a checkpoint\"}" };
+        var published = new List<ConversationProgress>();
+        var processor = new MissionCommandProcessor(new ThrowingExpertRunner(), engineVersion: "engine-a");
+
+        var final = await processor.ProcessAsync(corrupt, "dev", waiting, (_, _) => Task.CompletedTask,
+            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+
+        AssertExplicitFailure(final, published, "Continuation rejected (InvalidContinuation)");
+    }
+
+    [Theory]
+    [InlineData("no-session")]
+    [InlineData("not-waiting")]
+    [InlineData("other-run")]
+    [InlineData("missing-continuation")]
+    [InlineData("missing-tool-result")]
+    [InlineData("missing-call-id")]
+    [InlineData("missing-package")]
+    public async Task Every_unusable_resume_fails_explicitly_instead_of_ending_silently(string guard)
+    {
+        var (resume, waiting, _) = await PauseAsync("engine-a");
+        WorkerSessionState? session = guard switch
+        {
+            "no-session" => null,
+            "not-waiting" => waiting with { Phase = WorkerSessionPhase.Terminal },
+            "other-run" => waiting with { RunId = Guid.NewGuid() },
+            _ => waiting,
+        };
+        var command = guard switch
+        {
+            "missing-continuation" => resume with { OpaqueContinuation = null },
+            "missing-tool-result" => resume with { ToolResult = null },
+            "missing-call-id" => resume with { ProviderToolCallId = " " },
+            "missing-package" => resume with { Launch = resume.Launch! with { Package = null } },
+            _ => resume,
+        };
+        var published = new List<ConversationProgress>();
+        var processor = new MissionCommandProcessor(new ThrowingExpertRunner(), engineVersion: "engine-a");
+
+        var final = await processor.ProcessAsync(command, "dev", session, (_, _) => Task.CompletedTask,
+            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+
+        AssertExplicitFailure(final, published, "Continuation rejected");
+    }
+
+    // Starts an agent mission on the given engine build and returns the matching resume command,
+    // the saved waiting session, and the hands request the runner published.
+    private static async Task<(ConversationCommand Resume, WorkerSessionState Waiting, MissionToolRequest Request)> PauseAsync(
+        string engineVersion)
+    {
+        var launch = new DurableMissionLaunch(Guid.NewGuid(), 1, "sha256:definition", "definition",
+            MissionHandsProfile.ProjectWorkspace, Package(agent: true));
+        var start = new ConversationCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConversationCommandKind.StartMission,
+            "Durable", "hello", [], null, Launch: launch);
+        var processor = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
+        {
+            context["tool_calls"] = (IReadOnlyList<FunctionCallContent>)[new FunctionCallContent("provider-call", "Read",
+                new Dictionary<string, object?> { ["file_path"] = "notes.txt" })];
+            return new StepEnvelope("requesting read");
+        }), engineVersion);
+        var progress = new List<ConversationProgress>();
+        var waiting = await processor.ProcessAsync(start, "dev", null, (_, _) => Task.CompletedTask,
+            (p, _, _) => { progress.Add(p); return Task.CompletedTask; }, CancellationToken.None);
+        var request = Assert.Single(progress, p => p.Kind == ConversationEventKind.MissionHandsRequested).MissionHandsRequest!;
+        var resume = start with
+        {
+            CommandId = ConversationDeterministicIds.MissionHandsContinuation(request.ToolRequestId),
+            Kind = ConversationCommandKind.ContinueAfterTool,
+            ToolResult = new ConversationToolResult(request.ToolRequestId, "file contents", false),
+            OpaqueContinuation = request.OpaqueContinuation,
+            ProviderToolCallId = request.ProviderToolCallId,
+        };
+        return (resume, waiting, request);
+    }
+
+    private static void AssertExplicitFailure(WorkerSessionState final, List<ConversationProgress> published, string reason)
+    {
+        Assert.Equal(WorkerSessionPhase.Terminal, final.Phase);
+        var error = Assert.Single(published, progress => progress.Kind == ConversationEventKind.Error);
+        Assert.Contains(reason, error.Reason, StringComparison.Ordinal);
+        Assert.Contains("retry the turn", error.Reason, StringComparison.Ordinal);
+        Assert.Equal(ConversationRunStatus.Failed, published[^1].RunStatus);
+    }
+
+    private static DurableMissionPackage Package(bool agent = false, string prompt = "{{task}}")
     {
         const string mission = "mission Durable(task) = {\n    Researcher\n}\n";
-        var expert = "---\nname: Researcher\nkind: llm\ninput: task\noutput: answer\n" + (agent ? "role: agent\n" : "") + "---\n{{task}}";
+        var expert = "---\nname: Researcher\nkind: llm\ninput: task\noutput: answer\n" + (agent ? "role: agent\n" : "") + "---\n" + prompt;
         var entry = new DurableResolvedExpert("Researcher", "inline", "experts/Researcher/expert.md", Hash(expert), expert);
         var input = new DurableMissionPackageInput(1, "", mission, "Durable", "task", [
             new DurableResolvedExpertInput(entry.Name, entry.LockSource, entry.LockPath, entry.LockHash, entry.ExpertMarkdown)]);

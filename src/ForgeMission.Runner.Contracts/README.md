@@ -18,7 +18,7 @@ Mission compute should remain replaceable and stateless while the caller keeps i
 
 ## Owns
 
-- `RunRequest`, `RunResponse`, progress, tool-turn, artifact, mission-info, and usage DTOs.
+- `RunRequest`, `RunResponse`, progress, artifact, mission-info, and usage DTOs.
 - The source-generated JSON context for this wire.
 
 ## Does not own
@@ -52,6 +52,7 @@ flowchart LR
 - Streaming emits zero or more progress/heartbeat events and exactly one terminal result or error.
 - Artifact metadata travels here; bytes use the Runner’s dedicated upload/download projection.
 - `RunUsage` is a priced signal, not a ledger mutation.
+- A run is a stateless one-shot: no conversation history, tool declarations, or tool pause. Tool loops exist only on the durable conversation path, whose continuation stays server-side.
 
 ## Related documentation
 

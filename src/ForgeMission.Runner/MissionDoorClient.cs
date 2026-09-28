@@ -16,8 +16,7 @@ namespace ForgeMission.Runner;
 /// </summary>
 internal sealed class MissionDoorClient(
     RunnerRegistry registry,
-    bool fullConversation,
-    IEnrichmentCache enrichmentCache) : IChatClient
+    bool fullConversation) : IChatClient
 {
     public Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default)
@@ -47,9 +46,11 @@ internal sealed class MissionDoorClient(
                 .Build())
             : new ExecExpertRunner();
 
+        // No cache argument: a tool continuation on this spec-bound wire uses Core's in-process
+        // default. A miss (another replica, a restart) re-runs enrichment rather than answering
+        // ungrounded.
         return new MissionChatClient(
             mission.Ast, mission.Experts, runner, fullConversation,
-            enrichmentCache: enrichmentCache,
             webSearch: RunnerWebSearch.Build());
     }
 
