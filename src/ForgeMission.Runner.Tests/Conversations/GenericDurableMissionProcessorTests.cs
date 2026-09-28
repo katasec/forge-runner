@@ -262,7 +262,7 @@ public sealed class GenericDurableMissionProcessorTests
         Assert.Equal(ConversationRunStatus.Failed, published[^1].RunStatus);
     }
 
-    private static DurableMissionPackage Package(bool agent = false, string prompt = "{{task}}")
+    internal static DurableMissionPackage Package(bool agent = false, string prompt = "{{task}}")
     {
         const string mission = "mission Durable(task) = {\n    Researcher\n}\n";
         var expert = "---\nname: Researcher\nkind: llm\ninput: task\noutput: answer\n" + (agent ? "role: agent\n" : "") + "---\n" + prompt;
