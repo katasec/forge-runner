@@ -19,6 +19,7 @@ Mission compute should remain replaceable and stateless while the caller keeps i
 ## Owns
 
 - `RunRequest`, `RunResponse`, progress, artifact, mission-info, and usage DTOs.
+- `RunSettlement`, the fact the Runner sends to Billing after every run segment (Phase 52.1).
 - The source-generated JSON context for this wire.
 
 ## Does not own

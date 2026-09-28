@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using ForgeMission.Core.Experts;
 using ForgeMission.Core.Runtime;
 using ForgeMission.Runner.Contracts;
+using ForgeMission.Runner.Settlement;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ForgeMission.Runner.Tests;
@@ -53,11 +54,109 @@ public sealed class MissionRunHandlerTests : IDisposable
             step => Assert.Equal("Verify", step.ExpertName));
     }
 
-    private static MissionRunHandler NewHandler(RunnerRegistry registry, ScriptedExpertRunner runner) => new(
+    [Fact]
+    public async Task Run_with_a_member_settles_one_segment_under_the_callers_run_id()
+    {
+        var publisher = new RecordingPublisher();
+        var handler = NewHandler(await CreateRegistryAsync(), new ScriptedExpertRunner(), publisher);
+        var member = Guid.NewGuid();
+
+        await handler.RunAsync(Request() with { MemberId = member, RunId = "client-token-1" }, CancellationToken.None);
+
+        var settlement = Assert.Single(publisher.Sent);
+        Assert.Equal(member, settlement.MemberId);
+        Assert.Equal("client-token-1", settlement.RunId);
+        Assert.Equal("0", settlement.Segment);
+        Assert.Equal("Task", settlement.MissionRef);
+    }
+
+    [Fact]
+    public async Task Run_without_a_member_is_not_settled()
+    {
+        var publisher = new RecordingPublisher();
+        var handler = NewHandler(await CreateRegistryAsync(), new ScriptedExpertRunner(), publisher);
+
+        var response = await handler.RunAsync(Request(), CancellationToken.None);
+
+        Assert.NotNull(response);
+        Assert.Empty(publisher.Sent);
+    }
+
+    [Fact]
+    public async Task Failed_settlement_send_still_returns_the_answer()
+    {
+        var publisher = new RecordingPublisher { Fail = true };
+        var handler = NewHandler(await CreateRegistryAsync(), new ScriptedExpertRunner(), publisher);
+
+        var response = await handler.RunAsync(Request() with { MemberId = Guid.NewGuid() }, CancellationToken.None);
+
+        Assert.NotNull(response);
+        Assert.Equal("terminal verifier result", response.AgentText);
+        Assert.Equal(1, publisher.Attempts);
+    }
+
+    [Fact]
+    public async Task Streamed_run_with_a_member_settles_once()
+    {
+        var publisher = new RecordingPublisher();
+        var handler = NewHandler(await CreateRegistryAsync(), new ScriptedExpertRunner(), publisher);
+
+        var events = new List<RunStreamEvent>();
+        await foreach (var evt in handler.RunStreamAsync(Request() with { MemberId = Guid.NewGuid() }, CancellationToken.None))
+            events.Add(evt);
+
+        Assert.Contains(events, e => e.Type == "result");
+        var settlement = Assert.Single(publisher.Sent);
+        Assert.Equal("0", settlement.Segment);
+        Assert.False(string.IsNullOrWhiteSpace(settlement.RunId));
+    }
+
+    [Fact]
+    public async Task Door_call_settles_to_the_member_forge_api_put_in_the_header()
+    {
+        var publisher = new RecordingPublisher();
+        var member = Guid.NewGuid();
+        var http = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        http.Request.Headers[MemberIdHeader.Name] = member.ToString();
+        var door = new MissionDoorClient(
+            await CreateRegistryAsync(),
+            fullConversation: false,
+            new Microsoft.AspNetCore.Http.HttpContextAccessor { HttpContext = http },
+            new RunSettlementReporter(publisher, NullLogger<RunSettlementReporter>.Instance));
+
+        // The settlement is sent whether the mission answers or fails: tokens may already be spent.
+        await Record.ExceptionAsync(() => door.GetResponseAsync(
+            [new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.User, "hello")]));
+
+        var settlement = Assert.Single(publisher.Sent);
+        Assert.Equal(member, settlement.MemberId);
+        Assert.Equal("Task", settlement.MissionRef);
+        Assert.Equal("0", settlement.Segment);
+    }
+
+    private static MissionRunHandler NewHandler(
+        RunnerRegistry registry, ScriptedExpertRunner runner, RecordingPublisher? publisher = null) => new(
         registry,
         new EmptyArtifactStore(),
+        new RunSettlementReporter(publisher ?? new RecordingPublisher(), NullLogger<RunSettlementReporter>.Instance),
         NullLogger<MissionRunHandler>.Instance,
         (_, _) => runner);
+
+    internal sealed class RecordingPublisher : IRunSettlementPublisher
+    {
+        public bool Fail { get; init; }
+        public int Attempts { get; private set; }
+        public List<RunSettlement> Sent { get; } = [];
+
+        public Task PublishAsync(RunSettlement settlement, CancellationToken ct)
+        {
+            Attempts++;
+            if (Fail)
+                throw new InvalidOperationException("Simulated Service Bus send failure.");
+            Sent.Add(settlement);
+            return Task.CompletedTask;
+        }
+    }
 
     public void Dispose()
     {

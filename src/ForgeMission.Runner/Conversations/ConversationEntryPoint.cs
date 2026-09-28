@@ -51,7 +51,9 @@ internal static class ConversationEntryPoint
             sp.GetRequiredService<ServiceBusClient>(),
             sp.GetRequiredService<ConversationServiceBusOptions>(),
             usage => RunnerExpertRunnerFactory.Build(defaultProfile, usage),
+            defaultProfile.Model,
             sp.GetRequiredService<IConversationProgressPublisher>(),
+            sp.GetRequiredService<Settlement.RunSettlementReporter>(),
             sp.GetRequiredService<ILogger<AzureServiceBusMissionCommandConsumer>>()));
 
         Console.Error.WriteLine(

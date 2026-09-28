@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PackageId>Katasec.Forge.Runner.Contracts</PackageId>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IsPackable>true</IsPackable>
     <Description>Versioned mission-run request, result, progress, artifact, and usage contracts for Forge.</Description>
