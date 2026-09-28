@@ -67,10 +67,10 @@ internal static class ConversationEntryPoint
 
     private static RunnerDefaultProviderOptions ReadDefaultProvider(IConfiguration configuration) => new()
     {
-        DefaultProvider = configuration["ConversationWorker:DefaultProvider"],
-        DefaultModel = configuration["ConversationWorker:DefaultModel"],
-        DefaultEndpoint = configuration["ConversationWorker:DefaultEndpoint"],
-        DefaultApiKey = configuration["ConversationWorker:DefaultApiKey"],
+        DefaultProvider = configuration["Runner:DefaultProvider"],
+        DefaultModel = configuration["Runner:DefaultModel"],
+        DefaultEndpoint = configuration["Runner:DefaultEndpoint"],
+        DefaultApiKey = configuration["Runner:DefaultApiKey"],
     };
 
     // A runtime queue fault must never stop the web host or take down /run: the host logs a

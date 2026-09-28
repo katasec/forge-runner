@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace ForgeMission.Runner.Tests;
 
@@ -39,8 +40,8 @@ public sealed class ConversationEntryPointTests
         var builder = Builder(new()
         {
             ["ConversationServiceBus:MissionCommandListenConnectionString"] = FakeConnection,
-            ["ConversationWorker:DefaultProvider"] = "openai",
-            ["ConversationWorker:DefaultModel"] = "gpt-4o",
+            ["Runner:DefaultProvider"] = "openai",
+            ["Runner:DefaultModel"] = "gpt-4o",
         });
 
         var exception = Assert.Throws<InvalidOperationException>(() => ConversationEntryPoint.AddIfConfigured(builder));
@@ -57,7 +58,7 @@ public sealed class ConversationEntryPointTests
         });
 
         var exception = Assert.Throws<InvalidOperationException>(() => ConversationEntryPoint.AddIfConfigured(builder));
-        Assert.Contains("ConversationWorker:DefaultProvider", exception.Message);
+        Assert.Contains("Runner:DefaultProvider", exception.Message);
     }
 
     [Fact]
@@ -94,6 +95,8 @@ public sealed class ConversationEntryPointTests
 
         var lifetime = factory.Services.GetRequiredService<IHostApplicationLifetime>();
         Assert.False(lifetime.ApplicationStopping.IsCancellationRequested);
+        // The fault alert matches this exact error-level text (forge-infra 500-app alerts.bicep).
+        Assert.Contains(factory.Logs.Errors, message => message == AzureServiceBusMissionCommandConsumer.FaultMessage);
         await AssertRunAnswersAsync(client);
     }
 
@@ -109,9 +112,9 @@ public sealed class ConversationEntryPointTests
     {
         ["ConversationServiceBus:MissionCommandListenConnectionString"] = FakeConnection,
         ["ConversationServiceBus:ProgressSendConnectionString"] = FakeConnection,
-        ["ConversationWorker:DefaultProvider"] = "openai",
-        ["ConversationWorker:DefaultModel"] = "gpt-4o",
-        ["ConversationWorker:DefaultApiKey"] = "test-only",
+        ["Runner:DefaultProvider"] = "openai",
+        ["Runner:DefaultModel"] = "gpt-4o",
+        ["Runner:DefaultApiKey"] = "test-only",
     };
 
     // A missing MissionFile makes the registry load zero missions — no OCI pull, no provider key.
@@ -128,10 +131,13 @@ public sealed class ConversationEntryPointTests
     private sealed class RunnerFactory(Dictionary<string, string?> settings, ServiceBusClient? replaceClient)
         : WebApplicationFactory<Program>
     {
+        public ErrorLogCapture Logs { get; } = new();
+
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             foreach (var (key, value) in settings)
                 builder.UseSetting(key, value);
+            builder.ConfigureLogging(logging => logging.AddProvider(Logs));
             if (replaceClient is not null)
                 builder.ConfigureTestServices(services => services.AddSingleton(replaceClient));
         }
@@ -147,6 +153,32 @@ public sealed class ConversationEntryPointTests
         {
             Invoked.TrySetResult();
             throw new InvalidOperationException("Simulated Service Bus runtime fault.");
+        }
+    }
+
+    /// <summary>Records every error-level message the host logs.</summary>
+    private sealed class ErrorLogCapture : ILoggerProvider
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Errors { get; } = new();
+
+        public ILogger CreateLogger(string categoryName) => new Capture(Errors);
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class Capture(System.Collections.Concurrent.ConcurrentQueue<string> errors) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Error;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+                Func<TState, Exception?, string> formatter)
+            {
+                if (IsEnabled(logLevel))
+                    errors.Enqueue(formatter(state, exception));
+            }
         }
     }
 }

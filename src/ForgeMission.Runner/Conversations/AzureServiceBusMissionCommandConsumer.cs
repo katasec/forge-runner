@@ -37,10 +37,42 @@ public sealed class AzureServiceBusMissionCommandConsumer(
 {
     private readonly ConversationCommandDeadLetterHandler _deadLetterHandler = new(publisher);
 
+    /// <summary>Stable text the runner's fault alert matches; change both together.</summary>
+    internal const string FaultMessage =
+        "Mission-command consumer faulted; durable commands are not being received until the runner restarts.";
+
     private ServiceBusSessionProcessor? _commandProcessor;
     private ServiceBusProcessor? _deadLetterProcessor;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await StartProcessorsAsync(stoppingToken);
+            logger.LogInformation(
+                "Mission-command session processor and dead-letter processor started for queue '{QueueName}'.",
+                options.MissionCommandQueueName);
+            await Task.Delay(Timeout.Infinite, stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            // The runner's fault alert (forge-infra 500-app alerts.bicep) matches this exact text; it
+            // is the only signal, because /health stays OK by design while /run is unaffected.
+            logger.LogError(ex, FaultMessage);
+        }
+        finally
+        {
+            if (_commandProcessor is not null)
+                await _commandProcessor.StopProcessingAsync(CancellationToken.None);
+            if (_deadLetterProcessor is not null)
+                await _deadLetterProcessor.StopProcessingAsync(CancellationToken.None);
+        }
+    }
+
+    private async Task StartProcessorsAsync(CancellationToken stoppingToken)
     {
         _commandProcessor = client.CreateSessionProcessor(options.MissionCommandQueueName, new ServiceBusSessionProcessorOptions
         {
@@ -68,21 +100,6 @@ public sealed class AzureServiceBusMissionCommandConsumer(
 
         await _commandProcessor.StartProcessingAsync(stoppingToken);
         await _deadLetterProcessor.StartProcessingAsync(stoppingToken);
-        logger.LogInformation(
-            "Mission-command session processor and dead-letter processor started for queue '{QueueName}'.",
-            options.MissionCommandQueueName);
-        try
-        {
-            await Task.Delay(Timeout.Infinite, stoppingToken);
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            await _commandProcessor.StopProcessingAsync(CancellationToken.None);
-            await _deadLetterProcessor.StopProcessingAsync(CancellationToken.None);
-        }
     }
 
     private async Task ProcessCommandAsync(ProcessSessionMessageEventArgs args)
