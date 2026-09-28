@@ -5,7 +5,7 @@
 # for the `forge` CLI (root Dockerfile), NOT this app. Build context = repo root.
 #
 # The same image also runs the durable conversation queue consumer when ConversationServiceBus__*
-# listen/send credentials and ConversationWorker__Default* provider settings are injected; without
+# listen/send credentials and Runner__Default* provider settings are injected; without
 # them it is HTTP-only.
 #
 # Runner depends on private Katasec.Forge.Mcl packages, so restore needs this repository's

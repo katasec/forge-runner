@@ -24,6 +24,7 @@ public sealed class RunSettlementReporter(IRunSettlementPublisher publisher, ILo
         try
         {
             await publisher.PublishAsync(new RunSettlement(member, runId, segment, missionRef, usage), CancellationToken.None);
+            logger.LogInformation("Settlement sent for {RunId}:{Segment} ({MissionRef}).", runId, segment, missionRef);
         }
         catch (Exception ex)
         {

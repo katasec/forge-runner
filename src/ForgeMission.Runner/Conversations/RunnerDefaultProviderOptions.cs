@@ -14,7 +14,7 @@ public sealed class RunnerDefaultProviderOptions
     public ProviderProfile Profile()
     {
         if (string.IsNullOrWhiteSpace(DefaultProvider) || string.IsNullOrWhiteSpace(DefaultModel))
-            throw new InvalidOperationException("ConversationWorker:DefaultProvider and ConversationWorker:DefaultModel are required.");
+            throw new InvalidOperationException("Runner:DefaultProvider and Runner:DefaultModel are required.");
         return new ProviderProfile
         {
             Provider = DefaultProvider,

@@ -22,9 +22,9 @@ Provider-backed compute and mission loading must be isolated from presentation a
 - Provider-backed mission execution and observability for this host; one usage-tracked LLM-client
   factory ([RunnerExpertRunnerFactory](RunnerExpertRunnerFactory.cs)) shared by both entry points.
 - The durable queue entry point ([Conversations](Conversations/ConversationEntryPoint.cs)):
-  `mission-command` consumption, Service Bus session recovery state, generic durable package
-  execution through one deployment-owned default provider (`ConversationWorker:Default*`), and
-  `conversation-progress` publishing, and the version check on a saved continuation (it records
+  `private-mission-command` consumption, Service Bus session recovery state, generic durable package
+  execution through one deployment-owned default provider (`Runner:Default*`), and
+  `private-conversation-progress` publishing, and the version check on a saved continuation (it records
   this build's informational version and the mission package hash at pause; a resume against
   either one changed fails the run explicitly). Enabled only when `ConversationServiceBus` carries a
   mission-command listen credential; otherwise the runner is HTTP-only.
