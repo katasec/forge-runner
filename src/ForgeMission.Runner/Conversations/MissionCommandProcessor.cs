@@ -12,9 +12,14 @@ namespace ForgeMission.Runner.Conversations;
 /// other unusable continuation, fails the run explicitly — it never resumes on a different version
 /// and never ends silently.
 /// </summary>
-public sealed class MissionCommandProcessor(IExpertRunner defaultRunner, string? engineVersion = null)
+public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertRunner> runners, string? engineVersion = null)
 {
-    private readonly GenericDurableMissionExecutor _executor = new(defaultRunner);
+    /// <summary>Convenience: one runner bound to the <c>default</c> profile only.</summary>
+    public MissionCommandProcessor(IExpertRunner defaultRunner, string? engineVersion = null)
+        : this(new Dictionary<string, IExpertRunner>(StringComparer.Ordinal)
+            { [DurableMissionPackageValidator.DefaultProviderProfile] = defaultRunner }, engineVersion) { }
+
+    private readonly GenericDurableMissionExecutor _executor = new(runners);
     private readonly string _engineVersion = engineVersion ?? RunnerBuild.Version;
     private sealed class WorkerOutboxFailureException(Exception inner) : Exception(inner.Message, inner);
 

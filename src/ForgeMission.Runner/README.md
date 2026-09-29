@@ -23,7 +23,9 @@ Provider-backed compute and mission loading must be isolated from presentation a
   factory ([RunnerExpertRunnerFactory](RunnerExpertRunnerFactory.cs)) shared by both entry points.
 - The durable queue entry point ([Conversations](Conversations/ConversationEntryPoint.cs)):
   `private-mission-command` consumption, Service Bus session recovery state, generic durable package
-  execution through one deployment-owned default provider (`Runner:Default*`), and
+  execution on deployment-owned provider profiles (`default` from `Runner:Default*` for steps without
+  `using`; one binding per Core-listed name from `Runner:Profiles:<name>:{Provider,Model,ApiKey,Endpoint}`,
+  today `anthropic`, for `using <name>`; a durable settlement reports the model of the package's one profile), and
   `private-conversation-progress` publishing, and the version check on a saved continuation (it records
   this build's informational version and the mission package hash at pause; a resume against
   either one changed fails the run explicitly). Enabled only when `ConversationServiceBus` carries a
@@ -76,7 +78,7 @@ flowchart LR
 - A durable command is completed only after its progress fact is broker-accepted; redelivery reuses deterministic IDs. A requested local tool is a progress fact for the Host/client flow, never permission to reach a Desktop capability.
 - The member to bill arrives only from a trusted internal caller: `RunRequest.MemberId` (ForgeAPI, ForgeUI) or the `X-Forge-Member-Id` header on `/v1`, which ForgeAPI strips from the client request and sets after authentication; a malformed header is a 400. No member means no settlement (logged). A failed settlement send is logged at error and the caller still gets its answer.
 - A durable command is one segment (segment = command id), settled to `ConversationCommand.MemberId`, which the Conversation Host stamps from the conversation's owner. A paused-then-resumed turn therefore settles twice under one run id. A historic command with no member is logged as unsettled.
-- A runtime queue fault never stops the web host: `/run` keeps serving. Incomplete Service Bus or default-provider configuration fails startup.
+- A runtime queue fault never stops the web host: `/run` keeps serving. Incomplete Service Bus or provider-profile configuration (the default or any Core-listed name) fails startup.
 
 ## Related documentation
 

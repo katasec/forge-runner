@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
 using ForgeMission.Core.Adapters;
+using ForgeMission.Core.Manifest;
 using ForgeMission.Core.Runtime;
 using ForgeMission.Conversations.Contracts;
 using ForgeMission.Runner.Contracts;
@@ -28,8 +29,8 @@ namespace ForgeMission.Runner.Conversations;
 public sealed class AzureServiceBusMissionCommandConsumer(
     ServiceBusClient client,
     ConversationServiceBusOptions options,
-    Func<UsageAccumulator, IExpertRunner> runnerFactory,
-    string? model,
+    IReadOnlyDictionary<string, ProviderProfile> profiles,
+    Func<ProviderProfile, UsageAccumulator, IExpertRunner> buildRunner,
     IConversationProgressPublisher publisher,
     RunSettlementReporter settlement,
     ILogger<AzureServiceBusMissionCommandConsumer> logger)
@@ -136,10 +137,11 @@ public sealed class AzureServiceBusMissionCommandConsumer(
         var addressable = (AddressableCommand)classification;
         var session = await loadSessionAsync(ct);
 
-        // One usage-tracked runner per command = one run segment, so token counts never bleed
-        // across commands (same factory as HTTP /run).
+        // One usage-tracked runner per profile per command = one run segment, so token counts never
+        // bleed across commands (same factory as HTTP /run).
         var usage = new UsageAccumulator();
-        var processor = new MissionCommandProcessor(runnerFactory(usage));
+        var runners = profiles.ToDictionary(profile => profile.Key, profile => buildRunner(profile.Value, usage), StringComparer.Ordinal);
+        var processor = new MissionCommandProcessor(runners);
         var clock = Stopwatch.StartNew();
         await processor.ProcessAsync(
             addressable.Command, addressable.TenantId, session,
@@ -152,6 +154,14 @@ public sealed class AzureServiceBusMissionCommandConsumer(
         await SettleSegmentAsync(addressable.Command, usage, clock.Elapsed);
     }
 
+    /// <summary>The model this command's llm steps ran on: Core runs every llm step of a package on
+    /// one profile. A command without a valid package made no provider call and settles zero
+    /// tokens at the default profile's model.</summary>
+    internal string? ModelFor(ConversationCommand command) =>
+        profiles[GenericDurableMissionExecutor.TryPackage(command.Launch?.Package, out var validated, out _)
+            ? validated!.ProviderProfile
+            : DurableMissionPackageValidator.DefaultProviderProfile].Model;
+
     /// <summary>Each command is one segment of its run (segment = command id), so a paused-then-
     /// resumed turn settles twice. The Host stamps every command with the conversation's owner
     /// (Phase 52.1 Task 5); a historic command with no member is logged as unsettled.</summary>
@@ -161,7 +171,7 @@ public sealed class AzureServiceBusMissionCommandConsumer(
             runId: (command.RunId ?? command.CommandId).ToString("N"),
             segment: command.CommandId.ToString("N"),
             missionRef: command.MissionRef,
-            usage: new RunUsage(usage.InputTokens, usage.OutputTokens, elapsed.TotalSeconds, model));
+            usage: new RunUsage(usage.InputTokens, usage.OutputTokens, elapsed.TotalSeconds, ModelFor(command)));
 
     private async Task ProcessDeadLetterAsync(ProcessMessageEventArgs args)
     {

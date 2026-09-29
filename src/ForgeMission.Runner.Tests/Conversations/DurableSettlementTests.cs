@@ -1,5 +1,6 @@
 using Azure.Messaging.ServiceBus;
 using ForgeMission.Conversations.Contracts;
+using ForgeMission.Core.Manifest;
 using ForgeMission.Core.Runtime;
 using ForgeMission.Runner.Conversations;
 using ForgeMission.Runner.Settlement;
@@ -29,9 +30,37 @@ public sealed class DurableSettlementTests
             Assert.Equal(member, s.MemberId);
             Assert.Equal(start.RunId!.Value.ToString("N"), s.RunId);
             Assert.Equal("Durable", s.MissionRef);
+            Assert.Equal("test-model", s.Usage.Model);
         });
         Assert.Equal([start.CommandId.ToString("N"), resume.CommandId.ToString("N")], settlements.Sent.Select(s => s.Segment));
     }
+
+    [Fact]
+    public async Task A_package_using_anthropic_settles_at_the_anthropic_profile_model()
+    {
+        var settlements = new MissionRunHandlerTests.RecordingPublisher();
+        await using var client = new ServiceBusClient("Endpoint=sb://unused.servicebus.windows.net/;SharedAccessKeyName=unused;SharedAccessKey=dW51c2Vk");
+        var consumer = new AzureServiceBusMissionCommandConsumer(
+            client, new ConversationServiceBusOptions(), Profiles,
+            (_, _) => new FakeExpertRunner((_, _) => new StepEnvelope("hi")), new RecordingProgressPublisher(),
+            new RunSettlementReporter(settlements, NullLogger<RunSettlementReporter>.Instance),
+            NullLogger<AzureServiceBusMissionCommandConsumer>.Instance);
+        var launch = new DurableMissionLaunch(Guid.NewGuid(), 1, "sha256:definition", "definition",
+            MissionHandsProfile.NoHands, GenericDurableMissionProcessorTests.Package(profile: "anthropic"));
+        var start = new ConversationCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConversationCommandKind.StartMission,
+            "Durable", "hello", [], null, Launch: launch, MemberId: Guid.NewGuid());
+
+        WorkerSessionState? session = null;
+        await ProcessAsync(consumer, start, () => session, s => session = s);
+
+        Assert.Equal("claude-haiku-4-5-20251001", Assert.Single(settlements.Sent).Usage.Model);
+    }
+
+    private static readonly IReadOnlyDictionary<string, ProviderProfile> Profiles = new Dictionary<string, ProviderProfile>(StringComparer.Ordinal)
+    {
+        ["default"] = new() { Provider = "openai", Model = "test-model" },
+        ["anthropic"] = new() { Provider = "anthropic", Model = "claude-haiku-4-5-20251001" },
+    };
 
     [Fact]
     public async Task A_command_without_a_member_is_left_unsettled()
@@ -62,7 +91,7 @@ public sealed class DurableSettlementTests
         var progress = new RecordingProgressPublisher();
         await using var client = new ServiceBusClient("Endpoint=sb://unused.servicebus.windows.net/;SharedAccessKeyName=unused;SharedAccessKey=dW51c2Vk");
         var consumer = new AzureServiceBusMissionCommandConsumer(
-            client, new ConversationServiceBusOptions(), _ => runner, "test-model", progress,
+            client, new ConversationServiceBusOptions(), Profiles, (_, _) => runner, progress,
             new RunSettlementReporter(settlements, NullLogger<RunSettlementReporter>.Instance),
             NullLogger<AzureServiceBusMissionCommandConsumer>.Instance);
 
