@@ -96,7 +96,7 @@ public sealed class MissionCommandProcessor(IExpertRunner defaultRunner, string?
         }
 
         MissionResult result;
-        try { result = await _executor.RunAsync(command.Launch.Package, command.Goal, command.Launch.Profile, Trace, ct); }
+        try { result = await _executor.RunAsync(command.Launch.Package, command.MissionInput ?? command.Goal, command.Launch.Profile, Trace, ct); }
         catch (Exception exception) when (!ct.IsCancellationRequested && exception is not WorkerOutboxFailureException)
         { result = new MissionResult(command.MissionRef, string.Empty, MissionStatus.Fail, exception.Message); }
         if (result.Pause is { } pause)

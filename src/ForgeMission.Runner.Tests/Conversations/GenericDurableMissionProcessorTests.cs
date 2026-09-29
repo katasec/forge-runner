@@ -31,6 +31,26 @@ public sealed class GenericDurableMissionProcessorTests
     }
 
     [Fact]
+    public async Task Composed_mission_input_is_the_root_input_and_goal_is_the_fallback()
+    {
+        var launch = new DurableMissionLaunch(Guid.NewGuid(), 1, "sha256:definition", "definition", MissionHandsProfile.NoHands, Package());
+        var command = new ConversationCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConversationCommandKind.StartMission,
+            "Durable", "what is my name?", [], null, Launch: launch,
+            MissionInput: "user: my name is Ameer\n\nassistant: Hi Ameer\n\nuser: what is my name?");
+        var published = new List<ConversationProgress>();
+        var processor = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
+            new StepEnvelope($"answer:{context["task"]}")));
+
+        await processor.ProcessAsync(command, "dev", null,
+            (_, _) => Task.CompletedTask,
+            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+
+        Assert.Contains(published, progress => progress.Kind == ConversationEventKind.ParticipantMessage &&
+            progress.Text == $"answer:{command.MissionInput}");
+        Assert.Equal(ConversationRunStatus.Completed, published[^1].RunStatus);
+    }
+
+    [Fact]
     public async Task Tampered_package_is_rejected_before_runner_access()
     {
         var package = Package() with { PackageHash = "sha256:tampered" };
