@@ -62,6 +62,16 @@ public sealed class ConversationEntryPointTests
     }
 
     [Fact]
+    public void Service_bus_without_the_anthropic_profile_fails_startup()
+    {
+        var settings = EnabledSettings();
+        settings.Remove("Runner:Profiles:anthropic:ApiKey");
+
+        var exception = Assert.Throws<InvalidOperationException>(() => ConversationEntryPoint.AddIfConfigured(Builder(settings)));
+        Assert.Contains("Runner:Profiles:anthropic:ApiKey", exception.Message);
+    }
+
+    [Fact]
     public void Complete_settings_register_the_queue_consumer()
     {
         var builder = Builder(EnabledSettings());
@@ -115,6 +125,9 @@ public sealed class ConversationEntryPointTests
         ["Runner:DefaultProvider"] = "openai",
         ["Runner:DefaultModel"] = "gpt-4o",
         ["Runner:DefaultApiKey"] = "test-only",
+        ["Runner:Profiles:anthropic:Provider"] = "anthropic",
+        ["Runner:Profiles:anthropic:Model"] = "claude-haiku-4-5-20251001",
+        ["Runner:Profiles:anthropic:ApiKey"] = "test-only",
     };
 
     // A missing MissionFile makes the registry load zero missions — no OCI pull, no provider key.

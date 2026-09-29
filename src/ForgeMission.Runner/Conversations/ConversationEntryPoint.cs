@@ -1,5 +1,6 @@
 using Azure.Identity;
 using Azure.Messaging.ServiceBus;
+using ForgeMission.Core.Manifest;
 using ForgeMission.Core.Runtime;
 
 namespace ForgeMission.Runner.Conversations;
@@ -16,7 +17,7 @@ internal static class ConversationEntryPoint
     private const string SectionName = "ConversationServiceBus";
 
     /// <summary>Returns whether the entry point was registered. Incomplete Service Bus or
-    /// default-provider configuration fails startup; absent configuration leaves the runner
+    /// provider-profile configuration fails startup; absent configuration leaves the runner
     /// HTTP-only.</summary>
     public static bool AddIfConfigured(WebApplicationBuilder builder)
     {
@@ -34,7 +35,7 @@ internal static class ConversationEntryPoint
         serviceBusOptions.ValidateDirection(serviceBusOptions.ProgressSendConnectionString, "ProgressSend");
         builder.Services.AddSingleton(serviceBusOptions);
 
-        var defaultProfile = ReadDefaultProvider(builder.Configuration).Profile();
+        var profiles = ReadProfiles(builder.Configuration);
 
         var commandListenClient = BuildServiceBusClient(
             serviceBusOptions.MissionCommandListenConnectionString, serviceBusOptions.FullyQualifiedNamespace);
@@ -50,8 +51,8 @@ internal static class ConversationEntryPoint
         builder.Services.AddHostedService(sp => new AzureServiceBusMissionCommandConsumer(
             sp.GetRequiredService<ServiceBusClient>(),
             sp.GetRequiredService<ConversationServiceBusOptions>(),
-            usage => RunnerExpertRunnerFactory.Build(defaultProfile, usage),
-            defaultProfile.Model,
+            profiles,
+            RunnerExpertRunnerFactory.Build,
             sp.GetRequiredService<IConversationProgressPublisher>(),
             sp.GetRequiredService<Settlement.RunSettlementReporter>(),
             sp.GetRequiredService<ILogger<AzureServiceBusMissionCommandConsumer>>()));
@@ -64,6 +65,19 @@ internal static class ConversationEntryPoint
     private static bool IsConfigured(ConversationServiceBusOptions options)
         => !string.IsNullOrWhiteSpace(options.MissionCommandListenConnectionString)
            || !string.IsNullOrWhiteSpace(options.FullyQualifiedNamespace);
+
+    /// <summary>The <c>default</c> profile plus one binding for every name Core lets a durable step
+    /// select. A missing binding fails startup, so an admitted package always finds its profile.</summary>
+    private static IReadOnlyDictionary<string, ProviderProfile> ReadProfiles(IConfiguration configuration)
+    {
+        var profiles = new Dictionary<string, ProviderProfile>(StringComparer.Ordinal)
+        {
+            [DurableMissionPackageValidator.DefaultProviderProfile] = ReadDefaultProvider(configuration).Profile(),
+        };
+        foreach (var name in DurableMissionPackageValidator.ProviderProfiles)
+            profiles[name] = RunnerDefaultProviderOptions.NamedProfile(configuration, name);
+        return profiles;
+    }
 
     private static RunnerDefaultProviderOptions ReadDefaultProvider(IConfiguration configuration) => new()
     {

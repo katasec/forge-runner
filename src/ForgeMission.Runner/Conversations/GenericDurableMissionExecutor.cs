@@ -6,10 +6,10 @@ using System.Text.Json;
 
 namespace ForgeMission.Runner.Conversations;
 
-/// <summary>Executes one admitted immutable package through Core.  This owns neither a package
-/// registry nor a provider profile map: every LLM step uses the Worker-composed <c>default</c>
-/// runner.</summary>
-internal sealed class GenericDurableMissionExecutor(IExpertRunner defaultRunner)
+/// <summary>Executes one admitted immutable package through Core. It owns no package registry: the
+/// runners are this deployment's provider profiles, keyed by the names Core lets a durable step
+/// select (<c>default</c> plus <see cref="DurableMissionPackageValidator.ProviderProfiles"/>).</summary>
+internal sealed class GenericDurableMissionExecutor(IReadOnlyDictionary<string, IExpertRunner> runners)
 {
     public async Task<MissionResult> RunAsync(
         DurableMissionPackage package,
@@ -21,7 +21,7 @@ internal sealed class GenericDurableMissionExecutor(IExpertRunner defaultRunner)
         if (!TryPackage(package, out var validated, out var reason))
             return new MissionResult(string.Empty, string.Empty, MissionStatus.Fail, reason);
 
-        var runner = new PipelineRunner(defaultRunner);
+        var runner = new PipelineRunner(runners);
         return await runner.RunAsync(validated!.Ast, validated.Experts, new PipelineRunOptions(
             validated.Input.RootMissionName,
             new Dictionary<string, string>(StringComparer.Ordinal) { [validated.Input.RootInputName] = input },
@@ -33,7 +33,7 @@ internal sealed class GenericDurableMissionExecutor(IExpertRunner defaultRunner)
     {
         if (!TryPackage(package, out var validated, out var reason))
             return new MissionResult(string.Empty, string.Empty, MissionStatus.Fail, reason);
-        var runner = new PipelineRunner(defaultRunner);
+        var runner = new PipelineRunner(runners);
         return await runner.ResumeAsync(validated!.Ast, validated.Experts, new PipelineResumeRequest(
             new PipelineContinuation(1, continuation), new PipelineToolResult(providerToolCallId,
                 result.IsError ? PipelineToolResultStatus.Failed : PipelineToolResultStatus.Succeeded, result.Content)),

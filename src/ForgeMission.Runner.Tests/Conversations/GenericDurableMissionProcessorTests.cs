@@ -51,6 +51,43 @@ public sealed class GenericDurableMissionProcessorTests
     }
 
     [Fact]
+    public async Task A_step_using_anthropic_runs_on_the_anthropic_profile()
+    {
+        var launch = new DurableMissionLaunch(Guid.NewGuid(), 1, "sha256:definition", "definition", MissionHandsProfile.NoHands, Package(profile: "anthropic"));
+        var command = new ConversationCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConversationCommandKind.StartMission,
+            "Durable", "hello", [], null, Launch: launch);
+        var published = new List<ConversationProgress>();
+        var processor = new MissionCommandProcessor(new Dictionary<string, IExpertRunner>(StringComparer.Ordinal)
+        {
+            ["default"] = new ThrowingExpertRunner(),
+            ["anthropic"] = new FakeExpertRunner((_, context) => new StepEnvelope($"claude:{context["task"]}")),
+        });
+
+        await processor.ProcessAsync(command, "dev", null, (_, _) => Task.CompletedTask,
+            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+
+        Assert.Contains(published, progress => progress.Kind == ConversationEventKind.ParticipantMessage && progress.Text == "claude:hello");
+        Assert.Equal(ConversationRunStatus.Completed, published[^1].RunStatus);
+    }
+
+    [Fact]
+    public async Task A_step_using_an_unlisted_profile_is_rejected_before_runner_access()
+    {
+        var launch = new DurableMissionLaunch(Guid.NewGuid(), 1, "sha256:definition", "definition", MissionHandsProfile.NoHands, Package(profile: "forbidden"));
+        var command = new ConversationCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConversationCommandKind.StartMission,
+            "Durable", "hello", [], null, Launch: launch);
+        var published = new List<ConversationProgress>();
+        var processor = new MissionCommandProcessor(new ThrowingExpertRunner());
+
+        await processor.ProcessAsync(command, "dev", null, (_, _) => Task.CompletedTask,
+            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+
+        var error = Assert.Single(published, progress => progress.Kind == ConversationEventKind.Error);
+        Assert.Contains("'forbidden'", error.Reason, StringComparison.Ordinal);
+        Assert.Equal(ConversationRunStatus.Failed, published[^1].RunStatus);
+    }
+
+    [Fact]
     public async Task Tampered_package_is_rejected_before_runner_access()
     {
         var package = Package() with { PackageHash = "sha256:tampered" };
@@ -282,9 +319,9 @@ public sealed class GenericDurableMissionProcessorTests
         Assert.Equal(ConversationRunStatus.Failed, published[^1].RunStatus);
     }
 
-    internal static DurableMissionPackage Package(bool agent = false, string prompt = "{{task}}")
+    internal static DurableMissionPackage Package(bool agent = false, string prompt = "{{task}}", string? profile = null)
     {
-        const string mission = "mission Durable(task) = {\n    Researcher\n}\n";
+        var mission = "mission Durable(task) = {\n    Researcher" + (profile is null ? "" : $" using {profile}") + "\n}\n";
         var expert = "---\nname: Researcher\nkind: llm\ninput: task\noutput: answer\n" + (agent ? "role: agent\n" : "") + "---\n" + prompt;
         var entry = new DurableResolvedExpert("Researcher", "inline", "experts/Researcher/expert.md", Hash(expert), expert);
         var input = new DurableMissionPackageInput(1, "", mission, "Durable", "task", [
