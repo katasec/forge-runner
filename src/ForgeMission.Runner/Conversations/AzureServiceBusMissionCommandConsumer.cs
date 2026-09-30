@@ -141,7 +141,7 @@ public sealed class AzureServiceBusMissionCommandConsumer(
         // bleed across commands (same factory as HTTP /run).
         var usage = new UsageAccumulator();
         var runners = profiles.ToDictionary(profile => profile.Key, profile => buildRunner(profile.Value, usage), StringComparer.Ordinal);
-        var processor = new MissionCommandProcessor(runners);
+        var processor = new MissionCommandProcessor(runners, logger: logger);
         var clock = Stopwatch.StartNew();
         await processor.ProcessAsync(
             addressable.Command, addressable.TenantId, session,
