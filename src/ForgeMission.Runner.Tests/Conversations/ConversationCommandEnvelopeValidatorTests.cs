@@ -10,7 +10,8 @@ namespace ForgeMission.Runner.Tests.Conversations;
 public class ConversationCommandEnvelopeValidatorTests
 {
     private static ConversationCommand NewCommand(Guid conversationId, Guid commandId) => new(
-        commandId, conversationId, Guid.NewGuid(), ConversationCommandKind.StartMission, "Janus", "goal", [], null);
+        commandId, conversationId, Guid.NewGuid(), ConversationCommandKind.StartMission, "Janus",
+        ConversationBodies.Create(commandId, ConversationBodyFields.Goal, "goal").Reference, [], null);
 
     [Fact]
     public void MatchingEnvelope_IsValid_AndReturnsTheTenantId()

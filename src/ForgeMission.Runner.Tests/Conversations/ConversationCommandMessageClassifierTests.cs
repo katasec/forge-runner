@@ -10,7 +10,8 @@ namespace ForgeMission.Runner.Tests.Conversations;
 public class ConversationCommandMessageClassifierTests
 {
     private static ConversationCommand ValidCommand(Guid conversationId, Guid commandId) => new(
-        commandId, conversationId, Guid.NewGuid(), ConversationCommandKind.StartMission, "Janus", "goal", [], null);
+        commandId, conversationId, Guid.NewGuid(), ConversationCommandKind.StartMission, "Janus",
+        ConversationBodies.Create(commandId, ConversationBodyFields.Goal, "goal").Reference, [], null);
 
     private static ServiceBusReceivedMessage RawMessage(string body, string? sessionId = null, string? messageId = null, IDictionary<string, object>? properties = null) =>
         ServiceBusModelFactory.ServiceBusReceivedMessage(

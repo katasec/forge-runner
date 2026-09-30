@@ -16,12 +16,13 @@ public class ConversationCommandDeadLetterHandlerTests
             properties: properties ?? new Dictionary<string, object> { ["tenant_id"] = "dev" });
 
     private static ConversationCommand ValidCommand(Guid conversationId, Guid commandId) => new(
-        commandId, conversationId, Guid.NewGuid(), ConversationCommandKind.StartMission, "Janus", "goal", [], null);
+        commandId, conversationId, Guid.NewGuid(), ConversationCommandKind.StartMission, "Janus",
+        ConversationBodies.Create(commandId, ConversationBodyFields.Goal, "goal").Reference, [], null);
 
     [Fact]
     public async Task InvalidJsonBody_DiscardsWithoutPublishing()
     {
-        var publisher = new RecordingPublisher();
+        var publisher = new FakeConversationBus();
         var handler = new ConversationCommandDeadLetterHandler(publisher);
         var message = RawMessage("kind-verifier-8b6b3a8e-3f2b-4a9f-8f7b-2f7c1a2b3c4d");
 
@@ -29,13 +30,13 @@ public class ConversationCommandDeadLetterHandlerTests
 
         Assert.False(result.WasAddressable);
         Assert.Equal(ConversationCommandUnaddressableCategory.InvalidJson, result.DiscardCategory);
-        Assert.Empty(publisher.Published);
+        Assert.Empty(publisher.Sent);
     }
 
     [Fact]
     public async Task MissingTenantId_DiscardsWithoutPublishing()
     {
-        var publisher = new RecordingPublisher();
+        var publisher = new FakeConversationBus();
         var handler = new ConversationCommandDeadLetterHandler(publisher);
         var conversationId = Guid.NewGuid();
         var commandId = Guid.NewGuid();
@@ -47,13 +48,13 @@ public class ConversationCommandDeadLetterHandlerTests
 
         Assert.False(result.WasAddressable);
         Assert.Equal(ConversationCommandUnaddressableCategory.MissingTenantProperty, result.DiscardCategory);
-        Assert.Empty(publisher.Published);
+        Assert.Empty(publisher.Sent);
     }
 
     [Fact]
     public async Task AddressableMessage_PublishesErrorThenFailed_InOrder()
     {
-        var publisher = new RecordingPublisher();
+        var publisher = new FakeConversationBus();
         var handler = new ConversationCommandDeadLetterHandler(publisher);
         var conversationId = Guid.NewGuid();
         var commandId = Guid.NewGuid();
@@ -64,21 +65,17 @@ public class ConversationCommandDeadLetterHandlerTests
         var result = await handler.HandleAsync(message, CancellationToken.None);
 
         Assert.True(result.WasAddressable);
-        Assert.Equal(2, publisher.Published.Count);
-        Assert.Equal(ConversationEventKind.Error, publisher.Published[0].Progress.Kind);
-        Assert.Equal(ConversationEventKind.RunStatus, publisher.Published[1].Progress.Kind);
-        Assert.Equal(ConversationRunStatus.Failed, publisher.Published[1].Progress.RunStatus);
-        Assert.All(publisher.Published, p => Assert.Equal("dev", p.TenantId));
-    }
-
-    private sealed class RecordingPublisher : IConversationProgressPublisher
-    {
-        public List<(ConversationProgress Progress, string TenantId)> Published { get; } = [];
-
-        public Task PublishAsync(ConversationProgress progress, string tenantId, CancellationToken ct)
-        {
-            Published.Add((progress, tenantId));
-            return Task.CompletedTask;
-        }
+        // The Error reason is a body: its one chunk, then the Error fact, then Failed (Phase 54 Task 8).
+        Assert.Equal(3, publisher.Sent.Count);
+        var chunk = Assert.IsType<SentChunk>(publisher.Sent[0]);
+        var error = Assert.IsType<ConversationProgress>(publisher.Sent[1]);
+        var failed = Assert.IsType<ConversationProgress>(publisher.Sent[2]);
+        Assert.Equal(ConversationEventKind.Error, error.Kind);
+        Assert.Equal(ConversationDeterministicIds.DeadLetter(commandId, "command-error"), error.EventId);
+        Assert.Equal(error.Reason!.BodyId, chunk.Body.BodyId);
+        Assert.Equal((conversationId, "dev"), (chunk.ConversationId, chunk.TenantId));
+        Assert.Contains("dead-lettered", publisher.Text(error.Reason), StringComparison.Ordinal);
+        Assert.Equal(ConversationEventKind.RunStatus, failed.Kind);
+        Assert.Equal(ConversationRunStatus.Failed, failed.RunStatus);
     }
 }

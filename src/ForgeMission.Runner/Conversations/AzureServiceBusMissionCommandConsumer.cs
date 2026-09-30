@@ -26,12 +26,15 @@ namespace ForgeMission.Runner.Conversations;
 /// <see cref="MissionCommandProcessor"/>; this class only reads/writes the Service Bus session
 /// state and completes messages.
 /// </summary>
+/// <remarks>A command whose bodies cannot be read from the Conversation Host is abandoned, not
+/// completed, so the broker redelivers it (Phase 54 B10).</remarks>
 public sealed class AzureServiceBusMissionCommandConsumer(
     ServiceBusClient client,
     ConversationServiceBusOptions options,
     IReadOnlyDictionary<string, ProviderProfile> profiles,
     Func<ProviderProfile, UsageAccumulator, IExpertRunner> buildRunner,
     IConversationProgressPublisher publisher,
+    ConversationHostBodyReader bodies,
     RunSettlementReporter settlement,
     ILogger<AzureServiceBusMissionCommandConsumer> logger)
     : BackgroundService
@@ -117,12 +120,15 @@ public sealed class AzureServiceBusMissionCommandConsumer(
     private async Task ProcessCommandAsync(ProcessSessionMessageEventArgs args)
     {
         var ct = args.CancellationToken;
-        await ProcessCommandCoreAsync(
+        var disposition = await ProcessCommandCoreAsync(
             args.Message,
             loadSessionAsync: loadCt => LoadSessionStateAsync(args, loadCt),
             saveSessionAsync: (s, saveCt) => SaveSessionStateAsync(args, s, saveCt),
             ct);
-        await args.CompleteMessageAsync(args.Message, ct);
+        if (disposition == CommandDisposition.Abandon)
+            await args.AbandonMessageAsync(args.Message, cancellationToken: ct);
+        else
+            await args.CompleteMessageAsync(args.Message, ct);
     }
 
     /// <summary>SDK-independent core: classify first, and only an addressable command ever touches
@@ -130,7 +136,7 @@ public sealed class AzureServiceBusMissionCommandConsumer(
     /// a test can pass a <paramref name="loadSessionAsync"/> that throws if ever invoked, proving
     /// structurally that unaddressable input short-circuits before any session-state touch — without
     /// needing an uninstantiable real <c>ProcessSessionMessageEventArgs</c>.</summary>
-    internal async Task ProcessCommandCoreAsync(
+    internal async Task<CommandDisposition> ProcessCommandCoreAsync(
         ServiceBusReceivedMessage message,
         Func<CancellationToken, Task<WorkerSessionState?>> loadSessionAsync,
         Func<WorkerSessionState, CancellationToken, Task> saveSessionAsync,
@@ -142,7 +148,7 @@ public sealed class AzureServiceBusMissionCommandConsumer(
             logger.LogError(
                 "Command message '{MessageId}' is unaddressable ({Category}); completing without action.",
                 message.MessageId, unaddressable.Category);
-            return;
+            return CommandDisposition.Complete;
         }
 
         var addressable = (AddressableCommand)classification;
@@ -154,15 +160,30 @@ public sealed class AzureServiceBusMissionCommandConsumer(
         var runners = profiles.ToDictionary(profile => profile.Key, profile => buildRunner(profile.Value, usage), StringComparer.Ordinal);
         var processor = new MissionCommandProcessor(runners, logger: logger);
         var clock = Stopwatch.StartNew();
-        await processor.ProcessAsync(
-            addressable.Command, addressable.TenantId, session,
-            saveSessionAsync: saveSessionAsync,
-            publishAsync: (progress, tid, publishCt) => publisher.PublishAsync(progress, tid, publishCt),
-            ct);
+        var command = addressable.Command;
+        try
+        {
+            await processor.ProcessAsync(
+                command, addressable.TenantId, session,
+                saveSessionAsync: saveSessionAsync,
+                publisher: publisher,
+                readBodyAsync: (reference, readCt) => bodies.ReadAsync(command.ConversationId, command.MemberId, reference, readCt),
+                ct);
+        }
+        catch (ConversationBodyReadException exception)
+        {
+            // Read before the provider boundary: nothing ran and nothing was saved, so the command
+            // is retried as-is; there is no segment to settle (Phase 54 B10).
+            logger.LogWarning(
+                "Command '{MessageId}' abandoned for retry: body read failed ({Failure}).",
+                message.MessageId, exception.Failure);
+            return CommandDisposition.Abandon;
+        }
         logger.LogInformation(
             "Processed command '{MessageId}' — {InputTokens}+{OutputTokens} tok",
             message.MessageId, usage.InputTokens, usage.OutputTokens);
-        await SettleSegmentAsync(addressable.Command, usage, clock.Elapsed);
+        await SettleSegmentAsync(command, usage, clock.Elapsed);
+        return CommandDisposition.Complete;
     }
 
     /// <summary>The model this command's llm steps ran on: Core runs every llm step of a package on
@@ -223,4 +244,11 @@ public sealed class AzureServiceBusMissionCommandConsumer(
             await _deadLetterProcessor.DisposeAsync();
         await base.StopAsync(cancellationToken);
     }
+}
+
+/// <summary>How the consumer settles a command message.</summary>
+internal enum CommandDisposition
+{
+    Complete,
+    Abandon,
 }

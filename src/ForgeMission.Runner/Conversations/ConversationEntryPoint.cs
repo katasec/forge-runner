@@ -15,6 +15,7 @@ namespace ForgeMission.Runner.Conversations;
 internal static class ConversationEntryPoint
 {
     private const string SectionName = "ConversationServiceBus";
+    private const string HostBaseUrlKey = "ConversationHostBaseUrl";
 
     /// <summary>Returns whether the entry point was registered. Incomplete Service Bus or
     /// provider-profile configuration fails startup; absent configuration leaves the runner
@@ -36,6 +37,7 @@ internal static class ConversationEntryPoint
         builder.Services.AddSingleton(serviceBusOptions);
 
         var profiles = ReadProfiles(builder.Configuration);
+        var bodyReader = new ConversationHostBodyReader(ConversationHostBodyReader.CreateClient(ReadHostBaseUrl(builder.Configuration)));
 
         var commandListenClient = BuildServiceBusClient(
             serviceBusOptions.MissionCommandListenConnectionString, serviceBusOptions.FullyQualifiedNamespace);
@@ -54,6 +56,7 @@ internal static class ConversationEntryPoint
             profiles,
             RunnerExpertRunnerFactory.Build,
             sp.GetRequiredService<IConversationProgressPublisher>(),
+            bodyReader,
             sp.GetRequiredService<Settlement.RunSettlementReporter>(),
             sp.GetRequiredService<ILogger<AzureServiceBusMissionCommandConsumer>>()));
 
@@ -77,6 +80,17 @@ internal static class ConversationEntryPoint
         foreach (var name in DurableMissionPackageValidator.ProviderProfiles)
             profiles[name] = RunnerDefaultProviderOptions.NamedProfile(configuration, name);
         return profiles;
+    }
+
+    /// <summary>The Conversation Host's internal base URL, where the runner reads command bodies
+    /// (Phase 54 B10). Required once the durable entry point is enabled.</summary>
+    private static Uri ReadHostBaseUrl(IConfiguration configuration)
+    {
+        var raw = configuration[HostBaseUrlKey];
+        if (Uri.TryCreate(raw, UriKind.Absolute, out var url) && (url.Scheme == Uri.UriSchemeHttp || url.Scheme == Uri.UriSchemeHttps))
+            return url;
+        throw new InvalidOperationException(
+            $"{HostBaseUrlKey} must be the Conversation Host's absolute http(s) URL when the durable entry point is enabled.");
     }
 
     private static RunnerDefaultProviderOptions ReadDefaultProvider(IConfiguration configuration) => new()

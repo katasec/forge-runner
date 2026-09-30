@@ -13,135 +13,106 @@ public sealed class GenericDurableMissionProcessorTests
     [Fact]
     public async Task Authored_package_runs_without_worker_catalog_or_image_content()
     {
-        var package = Package();
-        var launch = new DurableMissionLaunch(Guid.NewGuid(), 1, "sha256:definition", "definition", MissionHandsProfile.NoHands, package);
-        var command = new ConversationCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConversationCommandKind.StartMission,
-            "Durable", "hello", [], null, Launch: launch);
-        var published = new List<ConversationProgress>();
+        var bus = new FakeConversationBus();
+        var command = bus.Start(Launch(Package()));
         var processor = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
             new StepEnvelope($"answer:{context["task"]}")));
 
-        var state = await processor.ProcessAsync(command, "dev", null,
-            (_, _) => Task.CompletedTask,
-            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+        var state = await ProcessAsync(processor, command, null, bus);
 
         Assert.Equal(WorkerSessionPhase.Terminal, state.Phase);
-        Assert.Contains(published, progress => progress.Kind == ConversationEventKind.ParticipantMessage && progress.Text == "answer:hello");
-        Assert.Equal(ConversationRunStatus.Completed, published[^1].RunStatus);
+        Assert.Contains(bus.Facts, progress => progress.Kind == ConversationEventKind.ParticipantMessage && bus.Text(progress.Text) == "answer:hello");
+        Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
     }
 
     [Fact]
     public async Task Composed_mission_input_is_the_root_input_and_goal_is_the_fallback()
     {
-        var launch = new DurableMissionLaunch(Guid.NewGuid(), 1, "sha256:definition", "definition", MissionHandsProfile.NoHands, Package());
-        var command = new ConversationCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConversationCommandKind.StartMission,
-            "Durable", "what is my name?", [], null, Launch: launch,
-            MissionInput: "user: my name is Ameer\n\nassistant: Hi Ameer\n\nuser: what is my name?");
-        var published = new List<ConversationProgress>();
+        var bus = new FakeConversationBus();
+        const string input = "user: my name is Ameer\n\nassistant: Hi Ameer\n\nuser: what is my name?";
+        var command = bus.Start(Launch(Package()), goal: "what is my name?", missionInput: input);
         var processor = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
             new StepEnvelope($"answer:{context["task"]}")));
 
-        await processor.ProcessAsync(command, "dev", null,
-            (_, _) => Task.CompletedTask,
-            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+        await ProcessAsync(processor, command, null, bus);
 
-        Assert.Contains(published, progress => progress.Kind == ConversationEventKind.ParticipantMessage &&
-            progress.Text == $"answer:{command.MissionInput}");
-        Assert.Equal(ConversationRunStatus.Completed, published[^1].RunStatus);
+        Assert.Contains(bus.Facts, progress => progress.Kind == ConversationEventKind.ParticipantMessage &&
+            bus.Text(progress.Text) == $"answer:{input}");
+        Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
     }
 
     [Fact]
     public async Task A_step_using_anthropic_runs_on_the_anthropic_profile()
     {
-        var launch = new DurableMissionLaunch(Guid.NewGuid(), 1, "sha256:definition", "definition", MissionHandsProfile.NoHands, Package(profile: "anthropic"));
-        var command = new ConversationCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConversationCommandKind.StartMission,
-            "Durable", "hello", [], null, Launch: launch);
-        var published = new List<ConversationProgress>();
+        var bus = new FakeConversationBus();
+        var command = bus.Start(Launch(Package(profile: "anthropic")));
         var processor = new MissionCommandProcessor(new Dictionary<string, IExpertRunner>(StringComparer.Ordinal)
         {
             ["default"] = new ThrowingExpertRunner(),
             ["anthropic"] = new FakeExpertRunner((_, context) => new StepEnvelope($"claude:{context["task"]}")),
         });
 
-        await processor.ProcessAsync(command, "dev", null, (_, _) => Task.CompletedTask,
-            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+        await ProcessAsync(processor, command, null, bus);
 
-        Assert.Contains(published, progress => progress.Kind == ConversationEventKind.ParticipantMessage && progress.Text == "claude:hello");
-        Assert.Equal(ConversationRunStatus.Completed, published[^1].RunStatus);
+        Assert.Contains(bus.Facts, progress => progress.Kind == ConversationEventKind.ParticipantMessage && bus.Text(progress.Text) == "claude:hello");
+        Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
     }
 
     [Fact]
     public async Task A_step_using_an_unlisted_profile_is_rejected_before_runner_access()
     {
-        var launch = new DurableMissionLaunch(Guid.NewGuid(), 1, "sha256:definition", "definition", MissionHandsProfile.NoHands, Package(profile: "forbidden"));
-        var command = new ConversationCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConversationCommandKind.StartMission,
-            "Durable", "hello", [], null, Launch: launch);
-        var published = new List<ConversationProgress>();
+        var bus = new FakeConversationBus();
+        var command = bus.Start(Launch(Package(profile: "forbidden")));
         var processor = new MissionCommandProcessor(new ThrowingExpertRunner());
 
-        await processor.ProcessAsync(command, "dev", null, (_, _) => Task.CompletedTask,
-            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+        await ProcessAsync(processor, command, null, bus);
 
-        var error = Assert.Single(published, progress => progress.Kind == ConversationEventKind.Error);
-        Assert.Contains("'forbidden'", error.Reason, StringComparison.Ordinal);
-        Assert.Equal(ConversationRunStatus.Failed, published[^1].RunStatus);
+        var error = Assert.Single(bus.Facts, progress => progress.Kind == ConversationEventKind.Error);
+        Assert.Contains("'forbidden'", bus.Text(error.Reason), StringComparison.Ordinal);
+        Assert.Equal(ConversationRunStatus.Failed, bus.Facts[^1].RunStatus);
     }
 
     [Fact]
     public async Task Tampered_package_is_rejected_before_runner_access()
     {
-        var package = Package() with { PackageHash = "sha256:tampered" };
-        var command = new ConversationCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConversationCommandKind.StartMission,
-            "Durable", "hello", [], null, Launch: new DurableMissionLaunch(Guid.NewGuid(), 1, "sha256:definition", "definition", MissionHandsProfile.NoHands, package));
-        var published = new List<ConversationProgress>();
+        var bus = new FakeConversationBus();
+        var command = bus.Start(Launch(Package() with { PackageHash = "sha256:tampered" }));
         var processor = new MissionCommandProcessor(new ThrowingExpertRunner());
 
-        await processor.ProcessAsync(command, "dev", null, (_, _) => Task.CompletedTask,
-            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+        await ProcessAsync(processor, command, null, bus);
 
-        Assert.Contains(published, progress => progress.Kind == ConversationEventKind.Error);
-        Assert.Equal(ConversationRunStatus.Failed, published[^1].RunStatus);
+        Assert.Contains(bus.Facts, progress => progress.Kind == ConversationEventKind.Error);
+        Assert.Equal(ConversationRunStatus.Failed, bus.Facts[^1].RunStatus);
     }
 
     [Fact]
     public async Task Root_tool_pause_becomes_an_opaque_hands_request_without_provider_transcript()
     {
-        var package = Package(agent: true);
-        var command = new ConversationCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConversationCommandKind.StartMission,
-            "Durable", "hello", [], null, Launch: new DurableMissionLaunch(Guid.NewGuid(), 1, "sha256:definition", "definition",
-                MissionHandsProfile.ProjectWorkspace, package));
-        var published = new List<ConversationProgress>();
-        var processor = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
-        {
-            context["tool_calls"] = (IReadOnlyList<FunctionCallContent>)[new FunctionCallContent("provider-call", "Read",
-                new Dictionary<string, object?> { ["file_path"] = "notes.txt" })];
-            return new StepEnvelope("requesting read");
-        }));
+        var bus = new FakeConversationBus();
+        var command = bus.Start(Launch(Package(agent: true), MissionHandsProfile.ProjectWorkspace));
+        var processor = new MissionCommandProcessor(RequestingReadRunner());
 
-        var state = await processor.ProcessAsync(command, "dev", null, (_, _) => Task.CompletedTask,
-            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+        var state = await ProcessAsync(processor, command, null, bus);
 
-        var request = Assert.Single(published, progress => progress.Kind == ConversationEventKind.MissionHandsRequested);
+        var request = Assert.Single(bus.Facts, progress => progress.Kind == ConversationEventKind.MissionHandsRequested);
         Assert.Equal(WorkerSessionPhase.WaitingForHands, state.Phase);
         Assert.NotNull(request.MissionHandsRequest);
         Assert.Equal("provider-call", request.MissionHandsRequest!.ProviderToolCallId);
-        Assert.False(string.IsNullOrWhiteSpace(request.OpaqueContinuation));
-        Assert.DoesNotContain("providerMessages", request.OpaqueContinuation, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("originalMessages", request.OpaqueContinuation, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("notes.txt", JsonDocument.Parse(bus.Text(request.MissionHandsRequest.Arguments)!).RootElement.GetProperty("file_path").GetString());
+        var continuation = bus.Text(request.OpaqueContinuation);
+        Assert.False(string.IsNullOrWhiteSpace(continuation));
+        Assert.DoesNotContain("providerMessages", continuation, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("originalMessages", continuation, StringComparison.OrdinalIgnoreCase);
         // The client-facing request carries no continuation; only the internal progress fact does.
-        var requestJson = JsonSerializer.Serialize(request.MissionHandsRequest, ConversationContractsJsonContext.Default.MissionToolRequest);
-        Assert.DoesNotContain(request.OpaqueContinuation!, requestJson, StringComparison.Ordinal);
+        var requestJson = JsonSerializer.Serialize(request.MissionHandsRequest, ConversationContractsJsonContext.Default.MissionToolRequestWire);
         Assert.DoesNotContain("continuation", requestJson, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
     public async Task Exact_hands_result_resumes_the_generic_worker_once()
     {
-        var package = Package(agent: true);
-        var launch = new DurableMissionLaunch(Guid.NewGuid(), 1, "sha256:definition", "definition",
-            MissionHandsProfile.ProjectWorkspace, package);
-        var start = new ConversationCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConversationCommandKind.StartMission,
-            "Durable", "hello", [], null, Launch: launch);
+        var bus = new FakeConversationBus();
+        var start = bus.Start(Launch(Package(agent: true), MissionHandsProfile.ProjectWorkspace));
         var calls = 0;
         var processor = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
         {
@@ -153,44 +124,32 @@ public sealed class GenericDurableMissionProcessorTests
             }
             return new StepEnvelope("resumed answer");
         }));
-        var initialProgress = new List<ConversationProgress>();
-        var waiting = await processor.ProcessAsync(start, "dev", null, (_, _) => Task.CompletedTask,
-            (progress, _, _) => { initialProgress.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
-        var paused = Assert.Single(initialProgress, progress => progress.Kind == ConversationEventKind.MissionHandsRequested);
-        var request = paused.MissionHandsRequest!;
-        var resume = start with
-        {
-            CommandId = ConversationDeterministicIds.MissionHandsContinuation(request.ToolRequestId),
-            Kind = ConversationCommandKind.ContinueAfterTool,
-            ToolResult = new ConversationToolResult(request.ToolRequestId, "file contents", false),
-            OpaqueContinuation = paused.OpaqueContinuation,
-            ProviderToolCallId = request.ProviderToolCallId,
-        };
-        var resumedProgress = new List<ConversationProgress>();
+        var waiting = await ProcessAsync(processor, start, null, bus);
+        var paused = Assert.Single(bus.Facts, progress => progress.Kind == ConversationEventKind.MissionHandsRequested);
+        var resume = bus.Resume(start, paused, "file contents");
+        var before = bus.Facts.Count;
 
-        var terminal = await processor.ProcessAsync(resume, "dev", waiting, (_, _) => Task.CompletedTask,
-            (progress, _, _) => { resumedProgress.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+        var terminal = await ProcessAsync(processor, resume, waiting, bus);
 
+        var resumed = bus.Facts.Skip(before).ToList();
         Assert.Equal(WorkerSessionPhase.Terminal, terminal.Phase);
         Assert.Equal(2, calls);
-        Assert.Contains(resumedProgress, progress => progress.Text == "resumed answer");
-        Assert.Equal(ConversationRunStatus.Completed, resumedProgress[^1].RunStatus);
+        Assert.Contains(resumed, progress => bus.Text(progress.Text) == "resumed answer");
+        Assert.Equal(ConversationRunStatus.Completed, resumed[^1].RunStatus);
     }
 
     [Fact]
     public async Task Redelivery_after_provider_boundary_is_interrupted_without_runner_replay()
     {
-        var command = new ConversationCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConversationCommandKind.StartMission,
-            "Durable", "hello", [], null, Launch: new DurableMissionLaunch(Guid.NewGuid(), 1, "sha256:definition", "definition", MissionHandsProfile.NoHands, Package()));
-        var published = new List<ConversationProgress>();
+        var bus = new FakeConversationBus();
+        var command = bus.Start(Launch(Package()));
         var state = new WorkerSessionState(command.CommandId, command.RunId, WorkerSessionPhase.ExecutingProvider, 0, null, Package().PackageHash);
         var processor = new MissionCommandProcessor(new ThrowingExpertRunner());
 
-        var final = await processor.ProcessAsync(command, "dev", state, (_, _) => Task.CompletedTask,
-            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+        var final = await ProcessAsync(processor, command, state, bus);
 
         Assert.Equal(WorkerSessionPhase.Terminal, final.Phase);
-        Assert.Equal(ConversationRunStatus.Interrupted, Assert.Single(published).RunStatus);
+        Assert.Equal(ConversationRunStatus.Interrupted, Assert.Single(bus.Facts).RunStatus);
     }
 
     [Fact]
@@ -205,43 +164,43 @@ public sealed class GenericDurableMissionProcessorTests
     [Fact]
     public async Task Resume_on_a_different_engine_build_fails_explicitly_without_running_the_mission()
     {
-        var (resume, waiting, _) = await PauseAsync("engine-a");
-        var published = new List<ConversationProgress>();
+        var (resume, waiting, bus) = await PauseAsync("engine-a");
+        var before = bus.Facts.Count;
         var processor = new MissionCommandProcessor(new ThrowingExpertRunner(), engineVersion: "engine-b");
 
-        var final = await processor.ProcessAsync(resume, "dev", waiting, (_, _) => Task.CompletedTask,
-            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+        var final = await ProcessAsync(processor, resume, waiting, bus);
 
-        AssertExplicitFailure(final, published, "paused under engine engine-a, resumed on engine-b");
+        AssertExplicitFailure(final, bus, before, "paused under engine engine-a, resumed on engine-b");
     }
 
     [Fact]
     public async Task Resume_with_a_changed_mission_package_fails_explicitly_without_running_the_mission()
     {
-        var (resume, waiting, _) = await PauseAsync("engine-a");
+        var (resume, waiting, bus) = await PauseAsync("engine-a");
         var changed = Package(agent: true, prompt: "{{task}} changed");
         var mismatched = resume with { Launch = resume.Launch! with { Package = changed } };
-        var published = new List<ConversationProgress>();
+        var before = bus.Facts.Count;
         var processor = new MissionCommandProcessor(new ThrowingExpertRunner(), engineVersion: "engine-a");
 
-        var final = await processor.ProcessAsync(mismatched, "dev", waiting, (_, _) => Task.CompletedTask,
-            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+        var final = await ProcessAsync(processor, mismatched, waiting, bus);
 
-        AssertExplicitFailure(final, published, $"resumed with {changed.PackageHash}");
+        AssertExplicitFailure(final, bus, before, $"resumed with {changed.PackageHash}");
     }
 
     [Fact]
     public async Task Resume_with_a_corrupt_continuation_fails_explicitly_with_Cores_reason()
     {
-        var (resume, waiting, _) = await PauseAsync("engine-a");
-        var corrupt = resume with { OpaqueContinuation = "{\"not\":\"a checkpoint\"}" };
-        var published = new List<ConversationProgress>();
+        var (resume, waiting, bus) = await PauseAsync("engine-a");
+        var corrupt = resume with
+        {
+            OpaqueContinuation = bus.AddCommandBody(resume.CommandId, ConversationBodyFields.Continuation, "{\"not\":\"a checkpoint\"}"),
+        };
+        var before = bus.Facts.Count;
         var processor = new MissionCommandProcessor(new ThrowingExpertRunner(), engineVersion: "engine-a");
 
-        var final = await processor.ProcessAsync(corrupt, "dev", waiting, (_, _) => Task.CompletedTask,
-            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+        var final = await ProcessAsync(processor, corrupt, waiting, bus);
 
-        AssertExplicitFailure(final, published, "Continuation rejected (InvalidContinuation)");
+        AssertExplicitFailure(final, bus, before, "Continuation rejected (InvalidContinuation)");
     }
 
     [Theory]
@@ -254,7 +213,7 @@ public sealed class GenericDurableMissionProcessorTests
     [InlineData("missing-package")]
     public async Task Every_unusable_resume_fails_explicitly_instead_of_ending_silently(string guard)
     {
-        var (resume, waiting, _) = await PauseAsync("engine-a");
+        var (resume, waiting, bus) = await PauseAsync("engine-a");
         WorkerSessionState? session = guard switch
         {
             "no-session" => null,
@@ -270,52 +229,49 @@ public sealed class GenericDurableMissionProcessorTests
             "missing-package" => resume with { Launch = resume.Launch! with { Package = null } },
             _ => resume,
         };
-        var published = new List<ConversationProgress>();
+        var before = bus.Facts.Count;
         var processor = new MissionCommandProcessor(new ThrowingExpertRunner(), engineVersion: "engine-a");
 
-        var final = await processor.ProcessAsync(command, "dev", session, (_, _) => Task.CompletedTask,
-            (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+        var final = await ProcessAsync(processor, command, session, bus);
 
-        AssertExplicitFailure(final, published, "Continuation rejected");
+        AssertExplicitFailure(final, bus, before, "Continuation rejected");
     }
+
+    internal static Task<WorkerSessionState> ProcessAsync(MissionCommandProcessor processor, ConversationCommand command,
+        WorkerSessionState? session, FakeConversationBus bus, Func<WorkerSessionState, Task>? save = null) =>
+        processor.ProcessAsync(command, "dev", session, (state, _) => save?.Invoke(state) ?? Task.CompletedTask,
+            bus, bus.ReadAsync, CancellationToken.None);
+
+    internal static DurableMissionLaunch Launch(DurableMissionPackage package, MissionHandsProfile profile = MissionHandsProfile.NoHands) =>
+        new(Guid.NewGuid(), 1, "sha256:definition", "definition", profile, package);
+
+    internal static FakeExpertRunner RequestingReadRunner() => new((_, context) =>
+    {
+        context["tool_calls"] = (IReadOnlyList<FunctionCallContent>)[new FunctionCallContent("provider-call", "Read",
+            new Dictionary<string, object?> { ["file_path"] = "notes.txt" })];
+        return new StepEnvelope("requesting read");
+    });
 
     // Starts an agent mission on the given engine build and returns the matching resume command,
-    // the saved waiting session, and the hands request the runner published.
-    private static async Task<(ConversationCommand Resume, WorkerSessionState Waiting, MissionToolRequest Request)> PauseAsync(
+    // the saved waiting session, and the bus holding what the runner sent.
+    private static async Task<(ConversationCommand Resume, WorkerSessionState Waiting, FakeConversationBus Bus)> PauseAsync(
         string engineVersion)
     {
-        var launch = new DurableMissionLaunch(Guid.NewGuid(), 1, "sha256:definition", "definition",
-            MissionHandsProfile.ProjectWorkspace, Package(agent: true));
-        var start = new ConversationCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConversationCommandKind.StartMission,
-            "Durable", "hello", [], null, Launch: launch);
-        var processor = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
-        {
-            context["tool_calls"] = (IReadOnlyList<FunctionCallContent>)[new FunctionCallContent("provider-call", "Read",
-                new Dictionary<string, object?> { ["file_path"] = "notes.txt" })];
-            return new StepEnvelope("requesting read");
-        }), engineVersion);
-        var progress = new List<ConversationProgress>();
-        var waiting = await processor.ProcessAsync(start, "dev", null, (_, _) => Task.CompletedTask,
-            (p, _, _) => { progress.Add(p); return Task.CompletedTask; }, CancellationToken.None);
-        var paused = Assert.Single(progress, p => p.Kind == ConversationEventKind.MissionHandsRequested);
-        var request = paused.MissionHandsRequest!;
-        var resume = start with
-        {
-            CommandId = ConversationDeterministicIds.MissionHandsContinuation(request.ToolRequestId),
-            Kind = ConversationCommandKind.ContinueAfterTool,
-            ToolResult = new ConversationToolResult(request.ToolRequestId, "file contents", false),
-            OpaqueContinuation = paused.OpaqueContinuation,
-            ProviderToolCallId = request.ProviderToolCallId,
-        };
-        return (resume, waiting, request);
+        var bus = new FakeConversationBus();
+        var start = bus.Start(Launch(Package(agent: true), MissionHandsProfile.ProjectWorkspace));
+        var processor = new MissionCommandProcessor(RequestingReadRunner(), engineVersion);
+        var waiting = await ProcessAsync(processor, start, null, bus);
+        var paused = Assert.Single(bus.Facts, p => p.Kind == ConversationEventKind.MissionHandsRequested);
+        return (bus.Resume(start, paused, "file contents"), waiting, bus);
     }
 
-    private static void AssertExplicitFailure(WorkerSessionState final, List<ConversationProgress> published, string reason)
+    private static void AssertExplicitFailure(WorkerSessionState final, FakeConversationBus bus, int before, string reason)
     {
+        var published = bus.Facts.Skip(before).ToList();
         Assert.Equal(WorkerSessionPhase.Terminal, final.Phase);
         var error = Assert.Single(published, progress => progress.Kind == ConversationEventKind.Error);
-        Assert.Contains(reason, error.Reason, StringComparison.Ordinal);
-        Assert.Contains("retry the turn", error.Reason, StringComparison.Ordinal);
+        Assert.Contains(reason, bus.Text(error.Reason), StringComparison.Ordinal);
+        Assert.Contains("retry the turn", bus.Text(error.Reason), StringComparison.Ordinal);
         Assert.Equal(ConversationRunStatus.Failed, published[^1].RunStatus);
     }
 

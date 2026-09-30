@@ -71,6 +71,20 @@ public sealed class ConversationEntryPointTests
         Assert.Contains("Runner:Profiles:anthropic:ApiKey", exception.Message);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("conversation-host.internal")]
+    [InlineData("ftp://conversation-host.internal")]
+    public void Service_bus_without_a_valid_conversation_host_url_fails_startup(string? url)
+    {
+        var settings = EnabledSettings();
+        settings["ConversationHostBaseUrl"] = url;
+
+        var exception = Assert.Throws<InvalidOperationException>(() => ConversationEntryPoint.AddIfConfigured(Builder(settings)));
+        Assert.Contains("ConversationHostBaseUrl", exception.Message);
+    }
+
     [Fact]
     public void Complete_settings_register_the_queue_consumer()
     {
@@ -128,6 +142,7 @@ public sealed class ConversationEntryPointTests
         ["Runner:Profiles:anthropic:Provider"] = "anthropic",
         ["Runner:Profiles:anthropic:Model"] = "claude-haiku-4-5-20251001",
         ["Runner:Profiles:anthropic:ApiKey"] = "test-only",
+        ["ConversationHostBaseUrl"] = "http://conversation-host.internal",
     };
 
     // A missing MissionFile makes the registry load zero missions — no OCI pull, no provider key.
