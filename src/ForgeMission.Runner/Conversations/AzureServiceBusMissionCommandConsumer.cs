@@ -73,15 +73,26 @@ public sealed class AzureServiceBusMissionCommandConsumer(
         }
     }
 
+    /// <summary>How long the one session slot waits for another command on the conversation it
+    /// holds before it lets the next conversation in. Left unset, the SDK waits its 60 s try
+    /// timeout, so a turn on another conversation queued up to a minute behind an idle session
+    /// (Phase 53.8). Each command is a whole turn, so holding a finished session buys nothing.</summary>
+    internal static readonly TimeSpan SessionIdleTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>Peek-lock, no auto-complete, one session and one call at a time: a single generic
+    /// durable run per conversation, and one conversation at a time on this runner.</summary>
+    internal static ServiceBusSessionProcessorOptions CommandProcessorOptions() => new()
+    {
+        AutoCompleteMessages = false,
+        ReceiveMode = ServiceBusReceiveMode.PeekLock,
+        MaxConcurrentSessions = 1,
+        MaxConcurrentCallsPerSession = 1,
+        SessionIdleTimeout = SessionIdleTimeout,
+    };
+
     private async Task StartProcessorsAsync(CancellationToken stoppingToken)
     {
-        _commandProcessor = client.CreateSessionProcessor(options.MissionCommandQueueName, new ServiceBusSessionProcessorOptions
-        {
-            AutoCompleteMessages = false,
-            ReceiveMode = ServiceBusReceiveMode.PeekLock,
-            MaxConcurrentSessions = 1,
-            MaxConcurrentCallsPerSession = 1,
-        });
+        _commandProcessor = client.CreateSessionProcessor(options.MissionCommandQueueName, CommandProcessorOptions());
         _commandProcessor.ProcessMessageAsync += ProcessCommandAsync;
         _commandProcessor.ProcessErrorAsync += ProcessErrorAsync;
 
