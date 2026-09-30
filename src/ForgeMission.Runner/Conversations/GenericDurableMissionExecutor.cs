@@ -30,14 +30,15 @@ internal sealed class GenericDurableMissionExecutor(IReadOnlyDictionary<string, 
     }
 
     public async Task<MissionResult> ResumeAsync(DurableMissionPackage package, MissionHandsProfile profile,
-        string continuation, string providerToolCallId, ConversationToolResult result, Func<PipelineTraceEvent, CancellationToken, Task> trace, CancellationToken ct)
+        string continuation, string providerToolCallId, string toolContent, bool toolFailed,
+        Func<PipelineTraceEvent, CancellationToken, Task> trace, CancellationToken ct)
     {
         if (!TryPackage(package, out var validated, out var reason))
             return new MissionResult(string.Empty, string.Empty, MissionStatus.Fail, reason);
         var runner = new PipelineRunner(runners);
         return await runner.ResumeAsync(validated!.Ast, validated.Experts, new PipelineResumeRequest(
             new PipelineContinuation(1, continuation), new PipelineToolResult(providerToolCallId,
-                result.IsError ? PipelineToolResultStatus.Failed : PipelineToolResultStatus.Succeeded, result.Content)),
+                toolFailed ? PipelineToolResultStatus.Failed : PipelineToolResultStatus.Succeeded, toolContent)),
             new PipelineRunOptions(validated.Input.RootMissionName, OnTrace: trace, RootTools: RootTools(profile)) { StreamLlmDeltas = true }, ct);
     }
 

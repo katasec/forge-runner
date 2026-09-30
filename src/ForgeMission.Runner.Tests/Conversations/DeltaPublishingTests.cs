@@ -14,22 +14,25 @@ public sealed class DeltaPublishingTests
     [Fact]
     public async Task Deltas_JoinToTheFinalText_AndAllPrecedeTheCompletedMessage()
     {
-        var published = new List<ConversationProgress>();
-        var command = Command();
+        var bus = new FakeConversationBus();
+        var command = Command(bus);
 
-        var state = await new MissionCommandProcessor(Runners(new ChunkRunner("Hel", "lo, ", "wor", "ld")), clock: new StoppedClock())
-            .ProcessAsync(command, "dev", null, (_, _) => Task.CompletedTask,
-                (progress, _, _) => { published.Add(progress); return Task.CompletedTask; }, CancellationToken.None);
+        var state = await GenericDurableMissionProcessorTests.ProcessAsync(
+            new MissionCommandProcessor(Runners(new ChunkRunner("Hel", "lo, ", "wor", "ld")), clock: new StoppedClock()), command, null, bus);
 
+        var published = bus.Facts;
         Assert.Equal(WorkerSessionPhase.Terminal, state.Phase);
         var deltas = published.Where(p => p.Kind == ConversationEventKind.ParticipantDelta).ToList();
         // The first chunk goes at once; the clock never moves, so the rest is flushed before the step completes.
-        Assert.Equal(["Hel", "lo, world"], deltas.Select(d => d.Text));
+        Assert.Equal(["Hel", "lo, world"], deltas.Select(d => d.DeltaText));
+        // A delta is live-only inline text: no body reference and no chunk (Phase 54 Task 8).
+        Assert.All(deltas, d => Assert.Null(d.Text));
+        Assert.DoesNotContain(bus.Chunks, c => deltas.Any(d => c.Body.BodyId == ConversationDeterministicIds.Body(d.EventId, ConversationBodyFields.Text)));
         Assert.All(deltas, d => Assert.Equal((command.RunId, 1, ConversationParticipant.Forge), (d.RunId, d.Attempt, d.Participant)));
         Assert.Equal(2, deltas.Select(d => d.EventId).Distinct().Count());
 
         var stepMessage = published.First(p => p.Kind == ConversationEventKind.ParticipantMessage);
-        Assert.Equal(string.Concat(deltas.Select(d => d.Text)), stepMessage.Text);
+        Assert.Equal(string.Concat(deltas.Select(d => d.DeltaText)), bus.Text(stepMessage.Text));
         Assert.True(published.IndexOf(deltas[^1]) < published.IndexOf(stepMessage));
         Assert.Equal(ConversationRunStatus.Completed, published[^1].RunStatus);
     }
@@ -40,9 +43,10 @@ public sealed class DeltaPublishingTests
         async Task<int> SavesFor(params string[] chunks)
         {
             var saves = 0;
-            await new MissionCommandProcessor(Runners(new ChunkRunner(chunks)), clock: new SteppingClock())
-                .ProcessAsync(Command(), "dev", null, (_, _) => { saves++; return Task.CompletedTask; },
-                    (_, _, _) => Task.CompletedTask, CancellationToken.None);
+            var bus = new FakeConversationBus();
+            await GenericDurableMissionProcessorTests.ProcessAsync(
+                new MissionCommandProcessor(Runners(new ChunkRunner(chunks)), clock: new SteppingClock()), Command(bus), null, bus,
+                _ => { saves++; return Task.CompletedTask; });
             return saves;
         }
 
@@ -52,20 +56,14 @@ public sealed class DeltaPublishingTests
     [Fact]
     public async Task A_failed_delta_publish_is_dropped_and_the_run_still_completes()
     {
-        var published = new List<ConversationProgress>();
+        var bus = new FakeConversationBus { FailFact = progress => progress.Kind == ConversationEventKind.ParticipantDelta };
 
-        var state = await new MissionCommandProcessor(Runners(new ChunkRunner("a", "b")))
-            .ProcessAsync(Command(), "dev", null, (_, _) => Task.CompletedTask, (progress, _, _) =>
-            {
-                if (progress.Kind == ConversationEventKind.ParticipantDelta)
-                    throw new InvalidOperationException("Service Bus unavailable.");
-                published.Add(progress);
-                return Task.CompletedTask;
-            }, CancellationToken.None);
+        var state = await GenericDurableMissionProcessorTests.ProcessAsync(
+            new MissionCommandProcessor(Runners(new ChunkRunner("a", "b"))), Command(bus), null, bus);
 
         Assert.Equal(WorkerSessionPhase.Terminal, state.Phase);
-        Assert.Contains(published, p => p.Kind == ConversationEventKind.ParticipantMessage && p.Text == "ab");
-        Assert.Equal(ConversationRunStatus.Completed, published[^1].RunStatus);
+        Assert.Contains(bus.Facts, p => p.Kind == ConversationEventKind.ParticipantMessage && bus.Text(p.Text) == "ab");
+        Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
     }
 
     [Fact]
@@ -90,10 +88,8 @@ public sealed class DeltaPublishingTests
         Assert.Equal("next step", batcher.Add("next step"));
     }
 
-    private static ConversationCommand Command() => new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
-        ConversationCommandKind.StartMission, "Durable", "hello", [], null,
-        Launch: new DurableMissionLaunch(Guid.NewGuid(), 1, "sha256:definition", "definition", MissionHandsProfile.NoHands,
-            GenericDurableMissionProcessorTests.Package()));
+    private static ConversationCommand Command(FakeConversationBus bus) =>
+        bus.Start(GenericDurableMissionProcessorTests.Launch(GenericDurableMissionProcessorTests.Package()));
 
     private static Dictionary<string, IExpertRunner> Runners(IExpertRunner runner) =>
         new(StringComparer.Ordinal) { [DurableMissionPackageValidator.DefaultProviderProfile] = runner };

@@ -15,10 +15,10 @@ public sealed record ConversationCommandDeadLetterResult(
 /// SDK-independent handler for the <c>mission-command</c> queue's dead-letter sub-queue. A
 /// dead-lettered command is delivery the main consumer could never settle. If it classifies as
 /// addressable, this publishes a stable UUID-v5-derived <see cref="ConversationEventKind.Error"/>
-/// fact followed by <see cref="ConversationRunStatus.Failed"/> — the Worker has no grain/Orleans
-/// access, so both facts go through the same <see cref="IConversationProgressPublisher"/> the main
-/// path already uses; the Host's own consumer durably records them. Unaddressable input publishes
-/// nothing (Phase 43.16 Task 8c).
+/// fact (its reason body's chunk first) followed by <see cref="ConversationRunStatus.Failed"/> —
+/// the Worker has no grain/Orleans access, so both facts go through the same
+/// <see cref="IConversationProgressPublisher"/> the main path already uses; the Host's own consumer
+/// durably records them. Unaddressable input publishes nothing (Phase 43.16 Task 8c).
 /// </summary>
 public sealed class ConversationCommandDeadLetterHandler(IConversationProgressPublisher publisher)
 {
@@ -29,19 +29,18 @@ public sealed class ConversationCommandDeadLetterHandler(IConversationProgressPu
             return new ConversationCommandDeadLetterResult(false, unaddressable.Category);
 
         var addressable = (AddressableCommand)classification;
+        var command = addressable.Command;
 
-        var errorFact = new ConversationProgress(
-            ConversationDeterministicIds.DeadLetter(addressable.Command.CommandId, "command-error"),
-            addressable.Command.ConversationId, addressable.Command.RunId, ConversationEventKind.Error, ConversationParticipant.Forge,
-            null, null, "Mission command delivery exhausted retries and was dead-lettered.", null, null, null, null, null,
-            DateTimeOffset.UtcNow);
-        await publisher.PublishAsync(errorFact, addressable.TenantId, ct);
+        // The reason is a body (Phase 54 Task 8): its chunk goes out before the Error fact.
+        var error = ConversationFacts.Error(command, ConversationDeterministicIds.DeadLetter(command.CommandId, "command-error"),
+            null, "Mission command delivery exhausted retries and was dead-lettered.");
+        foreach (var body in error.Bodies)
+            await publisher.PublishBodyAsync(command.ConversationId, body, addressable.TenantId, ct);
+        await publisher.PublishAsync(error.Fact, addressable.TenantId, ct);
 
-        var failedFact = new ConversationProgress(
-            ConversationDeterministicIds.DeadLetter(addressable.Command.CommandId, "command-failed"),
-            addressable.Command.ConversationId, addressable.Command.RunId, ConversationEventKind.RunStatus, ConversationParticipant.Forge,
-            null, null, null, null, null, null, null, ConversationRunStatus.Failed, DateTimeOffset.UtcNow);
-        await publisher.PublishAsync(failedFact, addressable.TenantId, ct);
+        var failed = ConversationFacts.RunStatus(command, ConversationDeterministicIds.DeadLetter(command.CommandId, "command-failed"),
+            ConversationRunStatus.Failed);
+        await publisher.PublishAsync(failed.Fact, addressable.TenantId, ct);
 
         return new ConversationCommandDeadLetterResult(true, null);
     }
