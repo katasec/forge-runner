@@ -8,7 +8,8 @@ namespace ForgeMission.Runner.Conversations;
 
 /// <summary>Executes one admitted immutable package through Core. It owns no package registry: the
 /// runners are this deployment's provider profiles, keyed by the names Core lets a durable step
-/// select (<c>default</c> plus <see cref="DurableMissionPackageValidator.ProviderProfiles"/>).</summary>
+/// select (<c>default</c> plus <see cref="DurableMissionPackageValidator.ProviderProfiles"/>). Every run
+/// streams its tool-free, non-judge llm steps as live deltas (Phase 53.8).</summary>
 internal sealed class GenericDurableMissionExecutor(IReadOnlyDictionary<string, IExpertRunner> runners)
 {
     public async Task<MissionResult> RunAsync(
@@ -25,7 +26,7 @@ internal sealed class GenericDurableMissionExecutor(IReadOnlyDictionary<string, 
         return await runner.RunAsync(validated!.Ast, validated.Experts, new PipelineRunOptions(
             validated.Input.RootMissionName,
             new Dictionary<string, string>(StringComparer.Ordinal) { [validated.Input.RootInputName] = input },
-            OnTrace: trace, RootTools: RootTools(profile)), ct);
+            OnTrace: trace, RootTools: RootTools(profile)) { StreamLlmDeltas = true }, ct);
     }
 
     public async Task<MissionResult> ResumeAsync(DurableMissionPackage package, MissionHandsProfile profile,
@@ -37,7 +38,7 @@ internal sealed class GenericDurableMissionExecutor(IReadOnlyDictionary<string, 
         return await runner.ResumeAsync(validated!.Ast, validated.Experts, new PipelineResumeRequest(
             new PipelineContinuation(1, continuation), new PipelineToolResult(providerToolCallId,
                 result.IsError ? PipelineToolResultStatus.Failed : PipelineToolResultStatus.Succeeded, result.Content)),
-            new PipelineRunOptions(validated.Input.RootMissionName, OnTrace: trace, RootTools: RootTools(profile)), ct);
+            new PipelineRunOptions(validated.Input.RootMissionName, OnTrace: trace, RootTools: RootTools(profile)) { StreamLlmDeltas = true }, ct);
     }
 
     internal static bool TryPackage(DurableMissionPackage? package,

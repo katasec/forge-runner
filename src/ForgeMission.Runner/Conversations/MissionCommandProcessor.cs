@@ -1,6 +1,8 @@
 using System.Text.Json;
 using ForgeMission.Conversations.Contracts;
 using ForgeMission.Core.Runtime;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ForgeMission.Runner.Conversations;
 
@@ -11,8 +13,14 @@ namespace ForgeMission.Runner.Conversations;
 /// engine build and mission package it paused under; a resume against either one changed, or any
 /// other unusable continuation, fails the run explicitly — it never resumes on a different version
 /// and never ends silently.
+///
+/// Live-only deltas (Phase 53.8) are the one exception to the outbox: a streamed step's text goes out
+/// as batched <c>ParticipantDelta</c> facts, published directly — no outbox, ordinal, or session save —
+/// and always before that step's completed fact. A failed delta publish is logged and dropped; the
+/// step's final message is the durable record.
 /// </summary>
-public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertRunner> runners, string? engineVersion = null)
+public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertRunner> runners, string? engineVersion = null,
+    ILogger? logger = null, TimeProvider? clock = null)
 {
     /// <summary>Convenience: one runner bound to the <c>default</c> profile only.</summary>
     public MissionCommandProcessor(IExpertRunner defaultRunner, string? engineVersion = null)
@@ -21,6 +29,8 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
 
     private readonly GenericDurableMissionExecutor _executor = new(runners);
     private readonly string _engineVersion = engineVersion ?? RunnerBuild.Version;
+    private readonly ILogger _logger = logger ?? NullLogger.Instance;
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private sealed class WorkerOutboxFailureException(Exception inner) : Exception(inner.Message, inner);
 
     public async Task<WorkerSessionState> ProcessAsync(
@@ -66,7 +76,8 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
             return terminal;
         }
         if (command.Kind == ConversationCommandKind.ContinueAfterTool)
-            return await ContinueAsync(command, session, Save, Send, ct);
+            return await ContinueAsync(command, session, Save, Send,
+                new DeltaPublisher(command, tenantId, publishAsync, new ConversationDeltaBatcher(_clock), _logger), ct);
         if (command.Kind != ConversationCommandKind.StartMission || session is { Phase: not WorkerSessionPhase.Terminal })
             return session ?? new WorkerSessionState(command.CommandId, command.RunId, WorkerSessionPhase.Terminal, 0, null);
 
@@ -83,8 +94,10 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         var state = new WorkerSessionState(command.CommandId, command.RunId, WorkerSessionPhase.ExecutingProvider, 0, null,
             command.Launch.Package.PackageHash);
         await Save(state, ct);
+        var deltas = new DeltaPublisher(command, tenantId, publishAsync, new ConversationDeltaBatcher(_clock), _logger);
         async Task Trace(PipelineTraceEvent trace, CancellationToken innerCt)
         {
+            if (await deltas.HandleAsync(trace, innerCt)) return;
             ConversationProgress? fact = trace switch
             {
                 PipelineStepStarted started => Progress(command, state.NextProgressOrdinal, ConversationEventKind.ParticipantStarted,
@@ -111,7 +124,8 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
 
     private async Task<WorkerSessionState> ContinueAsync(ConversationCommand command, WorkerSessionState? session,
         Func<WorkerSessionState, CancellationToken, Task> save,
-        Func<WorkerSessionState, ConversationProgress, CancellationToken, Task<WorkerSessionState>> send, CancellationToken ct)
+        Func<WorkerSessionState, ConversationProgress, CancellationToken, Task<WorkerSessionState>> send,
+        DeltaPublisher deltas, CancellationToken ct)
     {
         var rejection = ContinuationRejection(command, session);
         if (rejection is not null)
@@ -126,6 +140,7 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         await save(state, ct);
         async Task Trace(PipelineTraceEvent trace, CancellationToken innerCt)
         {
+            if (await deltas.HandleAsync(trace, innerCt)) return;
             ConversationProgress? fact = trace switch
             {
                 PipelineStepStarted started => Progress(command, state.NextProgressOrdinal, ConversationEventKind.ParticipantStarted,
@@ -207,6 +222,44 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         state = state with { Phase = WorkerSessionPhase.Terminal };
         await save(state, ct);
         return state;
+    }
+
+    /// <summary>Turns a command's <see cref="PipelineStepDelta"/> facts into batched live-only
+    /// deltas. Any other trace fact first sends what is buffered, so a step's text always precedes
+    /// its completed fact.</summary>
+    private sealed class DeltaPublisher(ConversationCommand command, string tenantId,
+        Func<ConversationProgress, string, CancellationToken, Task> publishAsync, ConversationDeltaBatcher batcher, ILogger logger)
+    {
+        /// <summary>True when the fact was a delta and needs nothing more.</summary>
+        public async Task<bool> HandleAsync(PipelineTraceEvent trace, CancellationToken ct)
+        {
+            if (trace is PipelineStepDelta delta)
+            {
+                if (batcher.Add(delta.Text) is { } ready)
+                    await PublishAsync(ready, delta.Attempt, ct);
+                return true;
+            }
+
+            if (batcher.Drain() is { } rest)
+                await PublishAsync(rest, trace.Attempt, ct);
+            return false;
+        }
+
+        private async Task PublishAsync(string text, int attempt, CancellationToken ct)
+        {
+            var progress = new ConversationProgress(Guid.NewGuid(), command.ConversationId, command.RunId,
+                ConversationEventKind.ParticipantDelta, ConversationParticipant.Forge, attempt, text,
+                null, null, null, null, null, null, DateTimeOffset.UtcNow);
+            try
+            {
+                await publishAsync(progress, tenantId, ct);
+            }
+            catch (Exception exception) when (!ct.IsCancellationRequested)
+            {
+                logger.LogWarning(exception, "Dropped live delta '{EventId}' for command '{CommandId}': publish failed.",
+                    progress.EventId, command.CommandId);
+            }
+        }
     }
 
     private static ConversationProgress Progress(ConversationCommand command, int ordinal, ConversationEventKind kind,
