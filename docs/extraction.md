@@ -1,4 +1,4 @@
-# Runner extraction — consumer cutover
+# Runner extraction
 
 ## Scope
 
@@ -8,8 +8,8 @@ provider-backed mission compute and mission loading are isolated from presentati
 Rooms state, durable conversations, and local capability execution.
 
 `mission-control-language` no longer contains duplicate Runner source, tests, fallback missions,
-Dockerfile, or image workflow. Its Billing, ForgeUI, API, and Rooms test consumers now reference
-the local projects in this repository.
+Dockerfile, or image workflow. Its Billing, ForgeUI, API, and Rooms test consumers reference the
+published `Katasec.Forge.Runner.Contracts` / `Katasec.Forge.Runner` packages.
 
 ## Locked boundary
 
@@ -24,25 +24,13 @@ image owns `vanilla`, `hallucination-guard`, `assistant`, `claude`, `grok`, `web
 `summarize` because its selection policy resolves those directories when their OCI source is absent
 or unavailable. No other monorepo mission moves in this cut.
 
-## Temporary cutover and package decisions
+## Package decisions
 
 `ForgeMission.Runner.Contracts` is `Katasec.Forge.Runner.Contracts` and the host is
-`Katasec.Forge.Runner`; both start at version `0.1.0`. Their GitHub Actions package workflow builds,
-tests, packs, uploads the two `.nupkg` artifacts, and publishes them to GitHub Packages on a
-`forge-runner-v*` tag or a versioned manual run. Their public namespaces stay unchanged. The host
-continues to reference the local Contracts project and its tests continue to reference the host
-locally.
-
-The temporary local boundary requires both repositories to be direct children of `~/progs`: MCL
-project files resolve `../../../forge-runner/src/...` from their own directories. A standalone MCL
-checkout therefore fails project resolution. Docker builds from the MCL repository cannot resolve
-the sibling paths either, because that directory is outside their Docker build context.
-
-Remove this temporary boundary only after this repository publishes the Contracts package and a
-consumer proves restore from the configured private feed. Billing, ForgeUI, and API must then
-replace their sibling source links with package references. `ForgeMission.Rooms.Tests` must also
-replace its internal Runner-host reference with a black-box HTTP runner fixture; only then can its
-host project link be removed.
+`Katasec.Forge.Runner`. Their GitHub Actions package workflow builds, tests, packs, uploads the two
+`.nupkg` artifacts, and publishes them to GitHub Packages on a `forge-runner-v*` tag or a versioned
+manual run. Their public namespaces stay unchanged. The host references the local Contracts project
+and its tests reference the host locally.
 
 ## Acceptance
 
@@ -55,6 +43,6 @@ For runtime acceptance, the normal image configuration is `MissionDir=/app/missi
 and use its baked mission directories or their OCI fallback policy. Any provider-key configuration
 used to load a mission is runtime-only and is not baked into the image.
 
-The repository workflow is copied but cannot be enabled as production evidence until the Azure OIDC
-federation and package-feed permission are changed from the monorepo repository subject to this
-repository's subject. The separate infrastructure repository remains the deployment owner.
+The image workflow builds in CI: forge-infra `150-ci` federates the CI identity to this repository
+(credential `gh-runner-image`), and `forge-runner:0.19.0` is the CI-built image running in dev. The
+separate infrastructure repository remains the deployment owner.

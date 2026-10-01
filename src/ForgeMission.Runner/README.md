@@ -86,6 +86,6 @@ flowchart LR
 
 ## Related documentation
 
-- [Architecture](../../docs/design/architecture.md)
-- [Forge architecture](../../docs/design/forge-architecture.md)
-- [Security architecture](../../docs/design/security-architecture.md)
+- [Architecture](https://github.com/katasec/mission-control-language/blob/main/docs/design/architecture.md)
+- [Forge architecture](https://github.com/katasec/mission-control-language/blob/main/docs/design/forge-architecture.md)
+- [Security architecture](https://github.com/katasec/mission-control-language/blob/main/docs/design/security-architecture.md)

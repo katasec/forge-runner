@@ -3,7 +3,8 @@ name: forge-runner image
 # Build + publish the ForgeMission.Runner (stateless mission runner, Phase 39.1; the converged
 # /v1 image since 42.4) container image to ACR (cloud deploys) AND public ghcr.io/katasec
 # (`forge claude --container` pulls it anonymously — the local≡cloud artifact).
-# Mirrors forge-ui-image.yml — same ACR, same CI identity, same security posture.
+# Same ACR, CI managed identity, and security posture as the forge-rooms forge-ui-image.yml and
+# forge-platform image workflows; this repository has its own federated credential (see Wiring).
 #
 # Security posture:
 #   * Auth to Azure is GitHub -> Azure OIDC federation (id-token). NO Azure client secret.
