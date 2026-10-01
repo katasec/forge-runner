@@ -8,8 +8,10 @@ provider-backed mission compute and mission loading are isolated from presentati
 Rooms state, durable conversations, and local capability execution.
 
 `mission-control-language` no longer contains duplicate Runner source, tests, fallback missions,
-Dockerfile, or image workflow. Its Billing, ForgeUI, API, and Rooms test consumers reference the
-published `Katasec.Forge.Runner.Contracts` / `Katasec.Forge.Runner` packages.
+Dockerfile, or image workflow. Consumers reference the published packages: in forge-platform,
+ForgeAPI, Billing, and the Billing service use `Katasec.Forge.Runner.Contracts`; in forge-rooms,
+ForgeUI uses `Katasec.Forge.Runner.Contracts` and the Rooms tests use `Katasec.Forge.Runner` and
+`Katasec.Forge.Runner.Contracts`.
 
 ## Locked boundary
 
@@ -44,5 +46,5 @@ and use its baked mission directories or their OCI fallback policy. Any provider
 used to load a mission is runtime-only and is not baked into the image.
 
 The image workflow builds in CI: forge-infra `150-ci` federates the CI identity to this repository
-(credential `gh-runner-image`), and `forge-runner:0.19.0` is the CI-built image running in dev. The
+(credential `gh-runner-image`), and as of 2026-10-01 the CI-built `forge-runner:0.19.0` is the image running in dev. The
 separate infrastructure repository remains the deployment owner.
