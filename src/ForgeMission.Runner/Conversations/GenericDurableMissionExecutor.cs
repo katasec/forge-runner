@@ -1,8 +1,7 @@
 using ForgeMission.Conversations.Contracts;
 using ForgeMission.Core.Runtime;
-using Katasec.AITools;
+using ForgeMission.Core.Tools;
 using Microsoft.Extensions.AI;
-using System.Text.Json;
 
 namespace ForgeMission.Runner.Conversations;
 
@@ -59,16 +58,12 @@ internal sealed class GenericDurableMissionExecutor(IReadOnlyDictionary<string, 
             out validated, out reason);
     }
 
-    private static IList<AITool>? RootTools(MissionHandsProfile profile)
+    internal static IList<AITool>? RootTools(MissionHandsProfile profile) => profile switch
     {
-        var names = profile switch
-        {
-            MissionHandsProfile.NoHands => [],
-            MissionHandsProfile.ProjectWorkspace => new[] { "Read", "Write", "Edit" },
-            MissionHandsProfile.ProjectWorkspaceAndTerminal => new[] { "Read", "Write", "Edit", "Bash" },
-            _ => [],
-        };
-        return names.Length == 0 ? null : names.Select(name => (AITool)new DeclaredTool(name,
-            $"Request the bounded {name} capability from Forge.", JsonDocument.Parse("{}").RootElement.Clone())).ToList();
-    }
+        MissionHandsProfile.ProjectWorkspace =>
+            [AgentToolDeclarations.Read, AgentToolDeclarations.Write, AgentToolDeclarations.Edit],
+        MissionHandsProfile.ProjectWorkspaceAndTerminal =>
+            [AgentToolDeclarations.Read, AgentToolDeclarations.Write, AgentToolDeclarations.Edit, AgentToolDeclarations.Bash],
+        _ => null,
+    };
 }
