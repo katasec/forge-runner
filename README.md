@@ -6,8 +6,9 @@ conversation queue consumer (formerly the Conversation Worker).
 
 This repository owns the runner host, its versioned transport contract, focused tests, the runner
 image build, and the eight fallback missions baked into that image. It consumes the published
-`Katasec.Forge.Mcl` 0.1.0 packages rather than source projects from the former monorepo.
+`Katasec.Forge.Mcl.*` packages (`Katasec.Forge.Mcl.Core` 0.1.3, `ChatClients` 0.1.2, and `Serve`,
+`MissionRegistry`, `Scout` 0.1.0) rather than source projects from the former monorepo.
 
-The duplicate Runner source has been removed from `mission-control-language`. During the temporary
-consumer cutover, its Billing, ForgeUI, API, and Rooms test projects source-link to this sibling
-checkout at `~/progs/forge-runner`. See [the extraction record](docs/extraction.md).
+Consumers (Billing, ForgeAPI, ForgeUI, Rooms tests) reference the published
+`Katasec.Forge.Runner.Contracts` / `Katasec.Forge.Runner` packages; no repository source-links to
+this checkout. See [the extraction record](docs/extraction.md).
