@@ -82,8 +82,7 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         // Read before the provider boundary is saved: a failed read leaves the session untouched.
         // Goal is always the root input; MissionInput, when present, holds only the earlier turns.
         var input = await readBodyAsync(command.Goal, ct);
-        var (history, historyValid) = await ReadHistoryAsync(command, readBodyAsync, ct);
-        if (!historyValid)
+        if (await ReadHistoryAsync(command, readBodyAsync, ct) is not { } history)
             return await RejectStartAsync(command, MissionChatHistory.InvalidReason, outbox, ct);
         var state = new WorkerSessionState(command.CommandId, command.RunId, WorkerSessionPhase.ExecutingProvider, 0, null,
             command.Launch.Package.PackageHash);
@@ -114,8 +113,7 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         // The continuation carries the start command's MissionInput, so the resumed run has the same history.
         var continuation = await readBodyAsync(command.OpaqueContinuation!, ct);
         var toolContent = command.ToolResult!.Content is { } content ? await readBodyAsync(content, ct) : string.Empty;
-        var (history, historyValid) = await ReadHistoryAsync(command, readBodyAsync, ct);
-        if (!historyValid)
+        if (await ReadHistoryAsync(command, readBodyAsync, ct) is not { } history)
             return await RejectContinuationAsync(command, session, MissionChatHistory.InvalidReason, outbox, ct);
         var state = session! with { CurrentCommandId = command.CommandId, Phase = WorkerSessionPhase.ExecutingProvider };
         await outbox.SaveAsync(state, ct);
@@ -136,14 +134,15 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         return await CompleteAsync(command, state, result, outbox, ct);
     }
 
-    /// <summary>The command's earlier turns: (null, true) when it carries none, (history, true) when its
-    /// body is a valid <see cref="MissionHistory"/>, (null, false) otherwise.</summary>
-    private static async Task<(ChatHistory? History, bool Valid)> ReadHistoryAsync(ConversationCommand command,
+    /// <summary>The command's earlier turns: an empty history when it carries none (a first turn), the
+    /// parsed history when its body is a valid <see cref="MissionHistory"/>, or null when it is not. A
+    /// durable chat run always carries a history, empty or not: that is what makes Core seed step 1's
+    /// input with the Goal instead of "Begin.".</summary>
+    private static async Task<ChatHistory?> ReadHistoryAsync(ConversationCommand command,
         Func<ConversationBodyReference, CancellationToken, Task<string>> readBodyAsync, CancellationToken ct)
     {
-        if (command.MissionInput is null) return (null, true);
-        var valid = MissionChatHistory.TryRead(await readBodyAsync(command.MissionInput, ct), out var history);
-        return (history, valid);
+        if (command.MissionInput is null) return new ChatHistory([]);
+        return MissionChatHistory.TryRead(await readBodyAsync(command.MissionInput, ct), out var history) ? history : null;
     }
 
     /// <summary>Fails a start that cannot run, before any provider call: the run ends with

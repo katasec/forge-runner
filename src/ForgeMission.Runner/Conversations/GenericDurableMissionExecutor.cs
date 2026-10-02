@@ -15,7 +15,7 @@ internal sealed class GenericDurableMissionExecutor(IReadOnlyDictionary<string, 
     public async Task<MissionResult> RunAsync(
         DurableMissionPackage package,
         string input,
-        ChatHistory? history,
+        ChatHistory history,
         MissionHandsProfile profile,
         Func<PipelineTraceEvent, CancellationToken, Task> trace,
         CancellationToken ct)
@@ -31,7 +31,7 @@ internal sealed class GenericDurableMissionExecutor(IReadOnlyDictionary<string, 
     }
 
     public async Task<MissionResult> ResumeAsync(DurableMissionPackage package, MissionHandsProfile profile,
-        ChatHistory? history, string continuation, string providerToolCallId, string toolContent, bool toolFailed,
+        ChatHistory history, string continuation, string providerToolCallId, string toolContent, bool toolFailed,
         Func<PipelineTraceEvent, CancellationToken, Task> trace, CancellationToken ct)
     {
         if (!TryPackage(package, out var validated, out var reason))

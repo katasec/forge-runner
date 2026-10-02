@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using ForgeMission.Runner.Conversations;
 using ForgeMission.Conversations.Contracts;
+using ForgeMission.Core.Adapters;
 using ForgeMission.Core.Runtime;
 using Microsoft.Extensions.AI;
 
@@ -46,21 +47,68 @@ public sealed class GenericDurableMissionProcessorTests
     }
 
     [Fact]
-    public async Task A_turn_without_earlier_turns_runs_without_chat_history()
+    public async Task A_first_turn_carries_an_empty_chat_history_so_the_goal_is_step_ones_input()
     {
         var bus = new FakeConversationBus();
-        var command = bus.Start(Launch(Package()), goal: "first message");
-        var hadHistory = true;
+        var command = bus.Start(Launch(Package(prompt: "You are a helpful assistant.")), goal: "show me a hello world golang app");
+        ChatHistory? seen = null;
         var processor = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
         {
-            hadHistory = context.ContainsKey(ChatHistory.ContextKey);
-            return new StepEnvelope($"answer:{context["task"]}");
+            seen = context.GetValueOrDefault(ChatHistory.ContextKey) as ChatHistory;
+            return new StepEnvelope($"answer:{context["output"]}");
         }));
 
         await ProcessAsync(processor, command, null, bus);
 
-        Assert.False(hadHistory);
-        Assert.Contains(bus.Facts, progress => bus.Text(progress.Text) == "answer:first message");
+        Assert.NotNull(seen);
+        Assert.Empty(seen!.Messages);
+        Assert.Contains(bus.Facts, progress => bus.Text(progress.Text) == "answer:show me a hello world golang app");
+        Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
+    }
+
+    [Fact]
+    public async Task A_first_turn_sends_the_model_the_system_prompt_and_the_goal_only()
+    {
+        var bus = new FakeConversationBus();
+        var command = bus.Start(Launch(Package(prompt: "You are a helpful assistant.")), goal: "show me a hello world golang app");
+        var model = new RecordingChatClient();
+        var log = new ModelRequestShapeLoggerTests.CapturingLogger();
+        var processor = new MissionCommandProcessor(new DirectExpertRunner(new ModelRequestShapeLogger(model, log)));
+
+        await ProcessAsync(processor, command, null, bus);
+
+        var request = Assert.Single(model.Requests);
+        Assert.Equal([ChatRole.System, ChatRole.User], request.Select(m => m.Role));
+        Assert.Equal("show me a hello world golang app", request[1].Text);
+        Assert.Equal(["model request (stream): system + 1 messages [user]"], log.Lines);
+        Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
+    }
+
+    [Fact]
+    public async Task A_resumed_first_turn_keeps_the_goal_as_its_input()
+    {
+        var bus = new FakeConversationBus();
+        var start = bus.Start(Launch(Package(agent: true, prompt: "You are a helpful assistant."), MissionHandsProfile.ProjectWorkspace),
+            goal: "read my notes");
+        var inputs = new List<string?>();
+        var histories = new List<ChatHistory?>();
+        var processor = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
+        {
+            inputs.Add(context.GetValueOrDefault("output")?.ToString());
+            histories.Add(context.GetValueOrDefault(ChatHistory.ContextKey) as ChatHistory);
+            if (inputs.Count > 1) return new StepEnvelope("resumed answer");
+            context["tool_calls"] = (IReadOnlyList<FunctionCallContent>)[new FunctionCallContent("provider-call", "Read",
+                new Dictionary<string, object?> { ["file_path"] = "notes.txt" })];
+            return new StepEnvelope("requesting read");
+        }));
+        var waiting = await ProcessAsync(processor, start, null, bus);
+        var paused = Assert.Single(bus.Facts, progress => progress.Kind == ConversationEventKind.MissionHandsRequested);
+
+        var terminal = await ProcessAsync(processor, bus.Resume(start, paused, "file contents"), waiting, bus);
+
+        Assert.Equal(WorkerSessionPhase.Terminal, terminal.Phase);
+        Assert.Equal(["read my notes", "read my notes"], inputs);
+        Assert.All(histories, history => Assert.Empty(history!.Messages));
         Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
     }
 

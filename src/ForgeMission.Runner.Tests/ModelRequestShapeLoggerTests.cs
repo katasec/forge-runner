@@ -64,7 +64,7 @@ public sealed class ModelRequestShapeLoggerTests
             Assert.DoesNotContain(logger.Lines, line => line.Contains(text, StringComparison.Ordinal));
     }
 
-    private sealed class CapturingLogger : ILogger
+    internal sealed class CapturingLogger : ILogger
     {
         public List<string> Lines { get; } = [];
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
