@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using ForgeMission.Core.Experts;
 using ForgeMission.Core.Runtime;
+using Microsoft.Extensions.AI;
 
 namespace ForgeMission.Runner.Tests.Conversations;
 
@@ -28,4 +29,30 @@ internal sealed class ThrowingExpertRunner : IExpertRunner
 
     public IAsyncEnumerable<string> StreamAsync(ExpertDefinition expert, Dictionary<string, object> context, CancellationToken ct = default)
         => throw new InvalidOperationException($"Executor must not run for expert '{expert.Name}' in this scenario.");
+}
+
+/// <summary>A model that records each request's messages and answers "ok", streamed or not.</summary>
+internal sealed class RecordingChatClient : IChatClient
+{
+    public List<List<ChatMessage>> Requests { get; } = [];
+
+    public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        Requests.Add(messages.ToList());
+        return Task.FromResult(new ChatResponse(
+            new ChatMessage(ChatRole.Assistant, "ok")));
+    }
+
+    public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        Requests.Add(messages.ToList());
+        await Task.Yield();
+        yield return new ChatResponseUpdate(ChatRole.Assistant, "ok");
+    }
+
+    public object? GetService(Type serviceType, object? serviceKey = null) => null;
+    public void Dispose() { }
 }
