@@ -84,7 +84,11 @@ internal sealed class FakeConversationBus : IConversationProgressPublisher
             ? Task.FromResult(Encoding.UTF8.GetString(bytes))
             : throw new ConversationBodyReadException(ConversationBodyReadFailure.Status, "not found");
 
-    /// <summary>A start command whose goal (and optional composed input) are stored bodies.</summary>
+    /// <summary>A start command whose goal (and optional earlier turns) are stored bodies.</summary>
+    public ConversationCommand Start(DurableMissionLaunch? launch, string goal, MissionHistory history) =>
+        Start(launch, goal, missionInput: MissionHistoryJson.Serialize(history));
+
+    /// <summary>A start command whose goal (and optional raw <c>MissionInput</c> body) are stored bodies.</summary>
     public ConversationCommand Start(DurableMissionLaunch? launch, string goal = "hello", string? missionInput = null, Guid? member = null)
     {
         var commandId = Guid.NewGuid();

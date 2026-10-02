@@ -122,7 +122,8 @@ public sealed class MissionRunHandlerTests : IDisposable
             await CreateRegistryAsync(),
             fullConversation: false,
             new Microsoft.AspNetCore.Http.HttpContextAccessor { HttpContext = http },
-            new RunSettlementReporter(publisher, NullLogger<RunSettlementReporter>.Instance));
+            new RunSettlementReporter(publisher, NullLogger<RunSettlementReporter>.Instance),
+            NullLogger.Instance);
 
         // The settlement is sent whether the mission answers or fails: tokens may already be spent.
         await Record.ExceptionAsync(() => door.GetResponseAsync(

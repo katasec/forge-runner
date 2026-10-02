@@ -116,7 +116,7 @@ internal sealed class MissionRunHandler(
         runSpan?.SetTag("gen_ai.request.model", mission.Profile?.Model);
 
         var accumulator = new UsageAccumulator();
-        var runner = runnerFactory?.Invoke(mission, accumulator) ?? BuildRunner(mission, accumulator);
+        var runner = runnerFactory?.Invoke(mission, accumulator) ?? BuildRunner(mission, accumulator, logger);
 
         var trace = new List<RunTraceStep>();
 
@@ -192,8 +192,8 @@ internal sealed class MissionRunHandler(
     }
 
     // Fresh usage-tracked runner per request → isolated token counts under concurrency.
-    private static IExpertRunner BuildRunner(RunnerMission mission, UsageAccumulator accumulator)
-        => RunnerExpertRunnerFactory.Build(mission.Profile, accumulator);
+    private static IExpertRunner BuildRunner(RunnerMission mission, UsageAccumulator accumulator, ILogger logger)
+        => RunnerExpertRunnerFactory.Build(mission.Profile, accumulator, logger);
 
     private static Dictionary<string, string> BuildVars(
         RunRequest request,

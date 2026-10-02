@@ -26,19 +26,109 @@ public sealed class GenericDurableMissionProcessorTests
     }
 
     [Fact]
-    public async Task Composed_mission_input_is_the_root_input_and_goal_is_the_fallback()
+    public async Task Earlier_turns_reach_the_run_as_chat_history_and_the_goal_stays_the_root_input()
     {
         var bus = new FakeConversationBus();
-        const string input = "user: my name is Ameer\n\nassistant: Hi Ameer\n\nuser: what is my name?";
-        var command = bus.Start(Launch(Package()), goal: "what is my name?", missionInput: input);
+        var command = bus.Start(Launch(Package()), "what is my name?", EarlierTurns);
+        ChatHistory? seen = null;
         var processor = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
-            new StepEnvelope($"answer:{context["task"]}")));
+        {
+            seen = context.GetValueOrDefault(ChatHistory.ContextKey) as ChatHistory;
+            return new StepEnvelope($"answer:{context["task"]}|{context["output"]}");
+        }));
 
         await ProcessAsync(processor, command, null, bus);
 
         Assert.Contains(bus.Facts, progress => progress.Kind == ConversationEventKind.ParticipantMessage &&
-            bus.Text(progress.Text) == $"answer:{input}");
+            bus.Text(progress.Text) == "answer:what is my name?|what is my name?");
+        AssertEarlierTurns(seen);
         Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
+    }
+
+    [Fact]
+    public async Task A_turn_without_earlier_turns_runs_without_chat_history()
+    {
+        var bus = new FakeConversationBus();
+        var command = bus.Start(Launch(Package()), goal: "first message");
+        var hadHistory = true;
+        var processor = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
+        {
+            hadHistory = context.ContainsKey(ChatHistory.ContextKey);
+            return new StepEnvelope($"answer:{context["task"]}");
+        }));
+
+        await ProcessAsync(processor, command, null, bus);
+
+        Assert.False(hadHistory);
+        Assert.Contains(bus.Facts, progress => bus.Text(progress.Text) == "answer:first message");
+        Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
+    }
+
+    [Theory]
+    [InlineData("user: my name is Ameer\n\nassistant: Hi Ameer")]
+    [InlineData("{\"messages\":null}")]
+    [InlineData("{\"messages\":[]}")]
+    [InlineData("{\"messages\":[{\"role\":\"system\",\"text\":\"x\"}]}")]
+    [InlineData("{\"messages\":[{\"role\":\"user\"}]}")]
+    [InlineData("null")]
+    public async Task A_history_body_that_is_not_a_mission_history_fails_the_turn_before_any_provider_call(string body)
+    {
+        var bus = new FakeConversationBus();
+        var command = bus.Start(Launch(Package()), goal: "what is my name?", missionInput: body);
+        var processor = new MissionCommandProcessor(new ThrowingExpertRunner());
+
+        var state = await ProcessAsync(processor, command, null, bus);
+
+        AssertExplicitFailure(state, bus, 0, MissionChatHistory.InvalidReason);
+    }
+
+    [Fact]
+    public async Task A_resumed_turn_carries_the_same_chat_history()
+    {
+        var bus = new FakeConversationBus();
+        var start = bus.Start(Launch(Package(agent: true), MissionHandsProfile.ProjectWorkspace), "read my notes", EarlierTurns);
+        var seen = new List<ChatHistory?>();
+        var processor = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
+        {
+            seen.Add(context.GetValueOrDefault(ChatHistory.ContextKey) as ChatHistory);
+            if (seen.Count > 1) return new StepEnvelope("resumed answer");
+            context["tool_calls"] = (IReadOnlyList<FunctionCallContent>)[new FunctionCallContent("provider-call", "Read",
+                new Dictionary<string, object?> { ["file_path"] = "notes.txt" })];
+            return new StepEnvelope("requesting read");
+        }));
+        var waiting = await ProcessAsync(processor, start, null, bus);
+        var paused = Assert.Single(bus.Facts, progress => progress.Kind == ConversationEventKind.MissionHandsRequested);
+
+        var terminal = await ProcessAsync(processor, bus.Resume(start, paused, "file contents"), waiting, bus);
+
+        Assert.Equal(WorkerSessionPhase.Terminal, terminal.Phase);
+        Assert.Equal(2, seen.Count);
+        Assert.All(seen, AssertEarlierTurns);
+        Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
+    }
+
+    [Fact]
+    public async Task A_resume_whose_history_body_is_invalid_fails_the_turn_before_any_provider_call()
+    {
+        var (resume, waiting, bus) = await PauseAsync("engine-1");
+        var invalid = resume with { MissionInput = bus.AddCommandBody(resume.CommandId, ConversationBodyFields.MissionInput, "not json") };
+        var before = bus.Facts.Count;
+        var processor = new MissionCommandProcessor(new ThrowingExpertRunner(), "engine-1");
+
+        var final = await ProcessAsync(processor, invalid, waiting, bus);
+
+        AssertExplicitFailure(final, bus, before, MissionChatHistory.InvalidReason);
+    }
+
+    private static readonly MissionHistory EarlierTurns = new([
+        new MissionHistoryMessage(MissionHistoryRole.User, "my name is Ameer"),
+        new MissionHistoryMessage(MissionHistoryRole.Assistant, "Hi Ameer")]);
+
+    private static void AssertEarlierTurns(ChatHistory? history)
+    {
+        Assert.NotNull(history);
+        Assert.Equal([ChatRole.User, ChatRole.Assistant], history!.Messages.Select(m => m.Role));
+        Assert.Equal(["my name is Ameer", "Hi Ameer"], history.Messages.Select(m => m.Text));
     }
 
     [Fact]

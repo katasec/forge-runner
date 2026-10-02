@@ -54,7 +54,8 @@ internal static class ConversationEntryPoint
             sp.GetRequiredService<ServiceBusClient>(),
             sp.GetRequiredService<ConversationServiceBusOptions>(),
             profiles,
-            RunnerExpertRunnerFactory.Build,
+            (profile, usage) => RunnerExpertRunnerFactory.Build(profile, usage, sp.GetRequiredService<ILoggerFactory>()
+                .CreateLogger(RunnerExpertRunnerFactory.ModelRequestLogCategory)),
             sp.GetRequiredService<IConversationProgressPublisher>(),
             bodyReader,
             sp.GetRequiredService<Settlement.RunSettlementReporter>(),
