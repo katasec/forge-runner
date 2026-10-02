@@ -73,9 +73,10 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 MemberIdHeader.UseValidation(app);
 var httpContext = app.Services.GetRequiredService<IHttpContextAccessor>();
 var settlement = app.Services.GetRequiredService<RunSettlementReporter>();
+var modelRequests = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger(RunnerExpertRunnerFactory.ModelRequestLogCategory);
 ForgeServe.MapWires(app, "forge-runner",
-    anthropicDoor: new MissionDoorClient(registry, fullConversation: true, httpContext, settlement),
-    openAiDoor:    new MissionDoorClient(registry, fullConversation: false, httpContext, settlement));
+    anthropicDoor: new MissionDoorClient(registry, fullConversation: true, httpContext, settlement, modelRequests),
+    openAiDoor:    new MissionDoorClient(registry, fullConversation: false, httpContext, settlement, modelRequests));
 
 // The orchestrator binds only handles whose mission is loadable here (e.g. provider key present).
 app.MapGet("/missions", (RunnerRegistry reg) =>

@@ -5,6 +5,7 @@ using ForgeMission.Core.Runtime;
 using ForgeMission.Runner.Contracts;
 using ForgeMission.Runner.Settlement;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 
 namespace ForgeMission.Runner;
 
@@ -22,7 +23,8 @@ internal sealed class MissionDoorClient(
     RunnerRegistry registry,
     bool fullConversation,
     IHttpContextAccessor http,
-    RunSettlementReporter settlement) : IChatClient
+    RunSettlementReporter settlement,
+    ILogger modelRequests) : IChatClient
 {
     public async Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default)
@@ -67,7 +69,7 @@ internal sealed class MissionDoorClient(
     {
         var mission = ResolveMission(options?.ModelId);
         var usage = new UsageAccumulator();
-        var runner = RunnerExpertRunnerFactory.Build(mission.Profile, usage);
+        var runner = RunnerExpertRunnerFactory.Build(mission.Profile, usage, modelRequests);
 
         // No cache argument: a tool continuation on this spec-bound wire uses Core's in-process
         // default. A miss (another replica, a restart) re-runs enrichment rather than answering

@@ -77,15 +77,14 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         string? packageReason = null;
         if (command.RunId is null || command.Launch?.Package is null ||
             !GenericDurableMissionExecutor.TryPackage(command.Launch.Package, out _, out packageReason))
-        {
-            var rejected = new WorkerSessionState(command.CommandId, command.RunId, WorkerSessionPhase.ExecutingProvider, 0, null);
-            await outbox.SaveAsync(rejected, ct);
-            return await CompleteAsync(command, rejected,
-                new MissionResult(command.MissionRef, string.Empty, MissionStatus.Fail, packageReason ?? "Unsupported legacy mission command."), outbox, ct);
-        }
+            return await RejectStartAsync(command, packageReason ?? "Unsupported legacy mission command.", outbox, ct);
 
         // Read before the provider boundary is saved: a failed read leaves the session untouched.
-        var input = await readBodyAsync(command.MissionInput ?? command.Goal, ct);
+        // Goal is always the root input; MissionInput, when present, holds only the earlier turns.
+        var input = await readBodyAsync(command.Goal, ct);
+        var (history, historyValid) = await ReadHistoryAsync(command, readBodyAsync, ct);
+        if (!historyValid)
+            return await RejectStartAsync(command, MissionChatHistory.InvalidReason, outbox, ct);
         var state = new WorkerSessionState(command.CommandId, command.RunId, WorkerSessionPhase.ExecutingProvider, 0, null,
             command.Launch.Package.PackageHash);
         await outbox.SaveAsync(state, ct);
@@ -96,7 +95,7 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         }
 
         MissionResult result;
-        try { result = await _executor.RunAsync(command.Launch.Package, input, command.Launch.Profile, Trace, ct); }
+        try { result = await _executor.RunAsync(command.Launch.Package, input, history, command.Launch.Profile, Trace, ct); }
         catch (Exception exception) when (!ct.IsCancellationRequested && exception is not WorkerOutboxFailureException)
         { result = new MissionResult(command.MissionRef, string.Empty, MissionStatus.Fail, exception.Message); }
         if (result.Pause is { } pause)
@@ -108,19 +107,16 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         Outbox outbox, DeltaPublisher deltas, Func<ConversationBodyReference, CancellationToken, Task<string>> readBodyAsync,
         CancellationToken ct)
     {
-        var rejection = ContinuationRejection(command, session);
-        if (rejection is not null)
-        {
-            var failing = (session ?? new WorkerSessionState(command.CommandId, command.RunId, WorkerSessionPhase.ExecutingProvider, 0, null))
-                with { CurrentCommandId = command.CommandId, RunId = command.RunId, Phase = WorkerSessionPhase.ExecutingProvider };
-            await outbox.SaveAsync(failing, ct);
-            return await CompleteAsync(command, failing,
-                new MissionResult(command.MissionRef, string.Empty, MissionStatus.Fail, rejection), outbox, ct);
-        }
+        if (ContinuationRejection(command, session) is { } rejection)
+            return await RejectContinuationAsync(command, session, rejection, outbox, ct);
 
         // Read before the provider boundary is saved: a failed read leaves the session untouched.
+        // The continuation carries the start command's MissionInput, so the resumed run has the same history.
         var continuation = await readBodyAsync(command.OpaqueContinuation!, ct);
         var toolContent = command.ToolResult!.Content is { } content ? await readBodyAsync(content, ct) : string.Empty;
+        var (history, historyValid) = await ReadHistoryAsync(command, readBodyAsync, ct);
+        if (!historyValid)
+            return await RejectContinuationAsync(command, session, MissionChatHistory.InvalidReason, outbox, ct);
         var state = session! with { CurrentCommandId = command.CommandId, Phase = WorkerSessionPhase.ExecutingProvider };
         await outbox.SaveAsync(state, ct);
         async Task Trace(PipelineTraceEvent trace, CancellationToken innerCt)
@@ -129,7 +125,7 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
             if (StepFact(command, state.NextProgressOrdinal, trace) is { } fact) state = await outbox.SendAsync(state, fact, innerCt);
         }
         MissionResult result;
-        try { result = await _executor.ResumeAsync(command.Launch!.Package!, command.Launch.Profile, continuation,
+        try { result = await _executor.ResumeAsync(command.Launch!.Package!, command.Launch.Profile, history, continuation,
             command.ProviderToolCallId!, toolContent, command.ToolResult.IsError, Trace, ct); }
         catch (Exception exception) when (!ct.IsCancellationRequested && exception is not WorkerOutboxFailureException)
         { result = new MissionResult(command.MissionRef, string.Empty, MissionStatus.Fail, exception.Message); }
@@ -138,6 +134,39 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
             result = result with { FailReason = $"Continuation rejected ({failure}); retry the turn." };
         if (result.Pause is { } pause) return await PauseAsync(command, state, pause, outbox, ct);
         return await CompleteAsync(command, state, result, outbox, ct);
+    }
+
+    /// <summary>The command's earlier turns: (null, true) when it carries none, (history, true) when its
+    /// body is a valid <see cref="MissionHistory"/>, (null, false) otherwise.</summary>
+    private static async Task<(ChatHistory? History, bool Valid)> ReadHistoryAsync(ConversationCommand command,
+        Func<ConversationBodyReference, CancellationToken, Task<string>> readBodyAsync, CancellationToken ct)
+    {
+        if (command.MissionInput is null) return (null, true);
+        var valid = MissionChatHistory.TryRead(await readBodyAsync(command.MissionInput, ct), out var history);
+        return (history, valid);
+    }
+
+    /// <summary>Fails a start that cannot run, before any provider call: the run ends with
+    /// <paramref name="reason"/> as its error.</summary>
+    private static async Task<WorkerSessionState> RejectStartAsync(ConversationCommand command, string reason,
+        Outbox outbox, CancellationToken ct)
+    {
+        var rejected = new WorkerSessionState(command.CommandId, command.RunId, WorkerSessionPhase.ExecutingProvider, 0, null);
+        await outbox.SaveAsync(rejected, ct);
+        return await CompleteAsync(command, rejected,
+            new MissionResult(command.MissionRef, string.Empty, MissionStatus.Fail, reason), outbox, ct);
+    }
+
+    /// <summary>Fails a continuation that cannot resume, before any provider call: the run ends with
+    /// <paramref name="reason"/> as its error.</summary>
+    private static async Task<WorkerSessionState> RejectContinuationAsync(ConversationCommand command,
+        WorkerSessionState? session, string reason, Outbox outbox, CancellationToken ct)
+    {
+        var failing = (session ?? new WorkerSessionState(command.CommandId, command.RunId, WorkerSessionPhase.ExecutingProvider, 0, null))
+            with { CurrentCommandId = command.CommandId, RunId = command.RunId, Phase = WorkerSessionPhase.ExecutingProvider };
+        await outbox.SaveAsync(failing, ct);
+        return await CompleteAsync(command, failing,
+            new MissionResult(command.MissionRef, string.Empty, MissionStatus.Fail, reason), outbox, ct);
     }
 
     // Every reason a ContinueAfterTool command cannot resume, or null when it can. Each one fails
