@@ -32,10 +32,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Katasec.Forge.Mcl.Core" Version="0.1.4" />
+    <PackageReference Include="Katasec.Forge.Mcl.Core" Version="0.1.5" />
     <PackageReference Include="Katasec.Forge.Mcl.MissionRegistry" Version="0.1.0" />
     <PackageReference Include="Katasec.Forge.Mcl.Scout" Version="0.1.0" />
-    <PackageReference Include="Katasec.Forge.Mcl.ChatClients" Version="0.1.2" />
+    <PackageReference Include="Katasec.Forge.Mcl.ChatClients" Version="0.1.3" />
     <!-- Durable conversation entry point (moved from the former Conversation Worker): the shared
          conversation contract plus the Service Bus SDK and DefaultAzureCredential. -->
     <PackageReference Include="Katasec.Forge.Conversations.Contracts" Version="0.8.0" />
