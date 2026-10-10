@@ -11,11 +11,15 @@ namespace ForgeMission.Runner.Tests.Conversations;
 
 public sealed class GenericDurableMissionProcessorTests
 {
-    [Fact]
-    public async Task Authored_package_runs_without_worker_catalog_or_image_content()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Authored_package_runs_without_worker_catalog_or_image_content(bool normalizedText)
     {
         var bus = new FakeConversationBus();
         var command = bus.Start(Launch(Package()));
+        if (normalizedText)
+            command = command with { NamedInputs = bus.AddCommandBody(command.CommandId, "mission-inputs", "{\"strings\":{\"task\":\"hello\"},\"artifacts\":{}}") };
         var processor = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
             new StepEnvelope($"answer:{context["task"]}")));
 
@@ -24,6 +28,26 @@ public sealed class GenericDurableMissionProcessorTests
         Assert.Equal(WorkerSessionPhase.Terminal, state.Phase);
         Assert.Contains(bus.Facts, progress => progress.Kind == ConversationEventKind.ParticipantMessage && bus.Text(progress.Text) == "answer:hello");
         Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Explicit_named_inputs_fail_before_package_body_or_provider_reads(bool validLaunch)
+    {
+        var bus = new FakeConversationBus();
+        var command = bus.Start(validLaunch ? Launch(Package()) : null);
+        command = command with { NamedInputs = command.Goal with { } };
+        var processor = new MissionCommandProcessor(new ThrowingExpertRunner());
+
+        var state = await processor.ProcessAsync(command, "dev", null, (_, _) => Task.CompletedTask, bus,
+            (_, _) => throw new InvalidOperationException("A rejected named-input command must not read bodies."), CancellationToken.None);
+
+        Assert.Equal(WorkerSessionPhase.Terminal, state.Phase);
+        var error = Assert.Single(bus.Facts, progress => progress.Kind == ConversationEventKind.Error);
+        Assert.Equal("Named mission inputs are not executable on this runner version.", bus.Text(error.Reason));
+        Assert.Equal(ConversationRunStatus.Failed, bus.Facts[^1].RunStatus);
+        Assert.DoesNotContain(bus.Facts, progress => progress.Kind == ConversationEventKind.ParticipantMessage);
     }
 
     [Fact]
