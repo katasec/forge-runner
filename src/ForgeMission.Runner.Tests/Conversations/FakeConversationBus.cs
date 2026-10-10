@@ -121,6 +121,7 @@ internal sealed class HostBodyRouteHandler(Func<Guid, byte[]?> serve) : HttpMess
     public List<HttpRequestMessage> Requests { get; } = [];
     public HttpStatusCode? Status { get; set; }
     public Exception? Throw { get; set; }
+    public Action<HttpResponseMessage>? ConfigureResponse { get; set; }
 
     public static ConversationHostBodyReader Reader(HostBodyRouteHandler handler) =>
         new(new HttpClient(handler) { BaseAddress = new Uri("http://conversation-host.internal") });
@@ -131,8 +132,10 @@ internal sealed class HostBodyRouteHandler(Func<Guid, byte[]?> serve) : HttpMess
         if (Throw is not null) throw Throw;
         if (Status is { } status) return Task.FromResult(new HttpResponseMessage(status));
         var bodyId = Guid.Parse(request.RequestUri!.Segments[^1]);
-        return Task.FromResult(serve(bodyId) is { } bytes
+        var response = serve(bodyId) is { } bytes
             ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) }
-            : new HttpResponseMessage(HttpStatusCode.NotFound));
+            : new HttpResponseMessage(HttpStatusCode.NotFound);
+        ConfigureResponse?.Invoke(response);
+        return Task.FromResult(response);
     }
 }

@@ -30,26 +30,112 @@ public sealed class GenericDurableMissionProcessorTests
         Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Explicit_named_inputs_fail_before_package_body_or_provider_reads(bool validLaunch)
+    [Fact]
+    public async Task Explicit_named_strings_reach_the_existing_executor()
     {
         var bus = new FakeConversationBus();
-        var command = bus.Start(validLaunch ? Launch(Package()) : null);
-        command = command with { NamedInputs = command.Goal with { } };
-        var processor = new MissionCommandProcessor(new ThrowingExpertRunner());
-
-        var state = await processor.ProcessAsync(command, "dev", null, (_, _) => Task.CompletedTask, bus,
-            (_, _) => throw new InvalidOperationException("A rejected named-input command must not read bodies."), CancellationToken.None);
-
-        Assert.Equal(WorkerSessionPhase.Terminal, state.Phase);
-        var error = Assert.Single(bus.Facts, progress => progress.Kind == ConversationEventKind.Error);
-        Assert.Equal("Named mission inputs are not executable on this runner version.", bus.Text(error.Reason));
-        Assert.Equal(ConversationRunStatus.Failed, bus.Facts[^1].RunStatus);
-        Assert.DoesNotContain(bus.Facts, progress => progress.Kind == ConversationEventKind.ParticipantMessage);
+        var command = bus.Start(Launch(Package()));
+        var named = bus.AddCommandBody(command.CommandId, "mission-inputs", "{\"strings\":{\"task\":\"named hello\"},\"artifacts\":{}}");
+        command = command with { Goal = named, NamedInputs = named };
+        var processor = new MissionCommandProcessor(new FakeExpertRunner((_, context) => new StepEnvelope($"answer:{context["task"]}")));
+        await ProcessAsync(processor, command, null, bus);
+        Assert.Contains(bus.Facts, item => bus.Text(item.Text) == "answer:named hello");
+        Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
     }
 
+    [Fact]
+    public async Task Binary_input_is_relative_and_rematerialized_on_fresh_runner_resume()
+    {
+        var bus = new FakeConversationBus();
+        var bytes = new byte[] { 0, 255, 128 };
+        var reference = new MissionContentReference(Guid.NewGuid(), bytes.Length, ConversationBodies.Sha256Hex(bytes), "application/octet-stream", MissionContentKind.Input);
+        var start = bus.Start(Launch(Package(agent: true), MissionHandsProfile.ProjectWorkspace));
+        var named = bus.AddCommandBody(start.CommandId, "mission-inputs", JsonSerializer.Serialize(
+            new MissionNamedInputs([], new() { ["task"] = reference }), ConversationContractsJsonContext.StrictMissionInputs.MissionNamedInputs));
+        start = start with { Goal = named, NamedInputs = named };
+        var reads = 0;
+        Task<byte[]> Read(MissionContentReference item, CancellationToken ct)
+        { Assert.Equal(reference, item); reads++; return Task.FromResult(bytes); }
+        var first = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
+        {
+            Assert.Equal("inputs/task/content.bin", context["task"]);
+            context["tool_calls"] = (IReadOnlyList<FunctionCallContent>)[new FunctionCallContent("provider-call", "Read",
+                new Dictionary<string, object?> { ["file_path"] = "notes.txt" })];
+            return new StepEnvelope("requesting read");
+        }), "same-engine");
+        var waiting = await first.ProcessAsync(start, "dev", null, (_, _) => Task.CompletedTask, bus, bus.ReadAsync, default, Read);
+        var paused = Assert.Single(bus.Facts, item => item.Kind == ConversationEventKind.MissionHandsRequested);
+        var resume = bus.Resume(start, paused, "tool answer");
+        var fresh = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
+        { Assert.Equal("inputs/task/content.bin", context["task"]); return new StepEnvelope("resumed"); }), "same-engine");
+        await fresh.ProcessAsync(resume, "dev", waiting, (_, _) => Task.CompletedTask, bus, bus.ReadAsync, default, Read);
+        Assert.Equal(2, reads);
+        Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
+    }
+
+    [Fact]
+    public async Task Staged_binary_reaches_Core_exec_with_expert_cwd_relative_context_and_segment_cleanup()
+    {
+        const string mission = "mission Durable(task) = {\n Extract -> Researcher\n}\n";
+        const string script = "import json,os,sys; i=json.load(sys.stdin); p=i['task']; print(json.dumps({'result':{'bytes':list(open(p,'rb').read()),'cwd':os.getcwd(),'cwd_matches':os.path.samefile(os.getcwd(),os.path.join(os.environ['FORGE_WORK_DIR'],'experts','Extract')),'path':p,'work':os.environ['FORGE_WORK_DIR']}}))";
+        var extract = "---\nname: Extract\nkind: exec\ninput: task\noutput: result\ncommand: python3\ninputs: [task]\noutputKey: result\nargs: " +
+            JsonSerializer.Serialize(new[] { "-c", script }) + "\n---\nRead the staged input.";
+        const string researcher = "---\nname: Researcher\nkind: llm\ninput: result\noutput: answer\n---\n{{result}}";
+        DurableResolvedExpert[] experts = [
+            new("Extract", "inline", "experts/Extract/expert.md", Hash(extract), extract),
+            new("Researcher", "inline", "experts/Researcher/expert.md", Hash(researcher), researcher)];
+        var input = new DurableMissionPackageInput(1, "", mission, "Durable", "task", experts.Select(expert =>
+            new DurableResolvedExpertInput(expert.Name, expert.LockSource, expert.LockPath, expert.LockHash, expert.ExpertMarkdown)).ToArray());
+        var package = new DurableMissionPackage(1, DurableMissionPackageValidator.ComputeHash(input), mission, "Durable", "task", experts);
+        byte[] bytes = [0, 255, 128];
+        var reference = new MissionContentReference(Guid.NewGuid(), bytes.Length, ConversationBodies.Sha256Hex(bytes),
+            "application/octet-stream", MissionContentKind.Input);
+        var bus = new FakeConversationBus();
+        var command = bus.Start(Launch(package));
+        var named = bus.AddCommandBody(command.CommandId, "mission-inputs", JsonSerializer.Serialize(
+            new MissionNamedInputs([], new() { ["task"] = reference }), ConversationContractsJsonContext.StrictMissionInputs.MissionNamedInputs));
+        command = command with { Goal = named, NamedInputs = named };
+        string? scratch = null;
+        var processor = new MissionCommandProcessor(new FakeExpertRunner((expert, context) =>
+        {
+            Assert.Equal("Researcher", expert.Name);
+            Assert.Equal("inputs/task/content.bin", context["task"]);
+            using var result = JsonDocument.Parse(Assert.IsType<string>(context["result"]));
+            var value = result.RootElement;
+            Assert.Equal(bytes, value.GetProperty("bytes").EnumerateArray().Select(item => item.GetByte()).ToArray());
+            scratch = value.GetProperty("work").GetString()!;
+            Assert.True(value.GetProperty("cwd_matches").GetBoolean());
+            Assert.EndsWith(Path.Combine("experts", "Extract"), value.GetProperty("cwd").GetString(), StringComparison.Ordinal);
+            Assert.Equal(Path.Combine(scratch, "inputs", "task", "content.bin"), value.GetProperty("path").GetString());
+            Assert.True(File.Exists(Path.Combine(scratch, "experts", "Extract", "expert.md")));
+            return new StepEnvelope("read staged bytes");
+        }));
+
+        await processor.ProcessAsync(command, "dev", null, (_, _) => Task.CompletedTask, bus, bus.ReadAsync, default,
+            (item, _) => { Assert.Equal(reference, item); return Task.FromResult(bytes); });
+
+        Assert.True(scratch is not null, string.Join("; ", bus.Facts.Select(item => bus.Text(item.Reason))));
+        Assert.False(Directory.Exists(scratch));
+        Assert.True(bus.Facts[^1].RunStatus == ConversationRunStatus.Completed, string.Join("; ", bus.Facts.Select(item => bus.Text(item.Reason))));
+        Assert.Contains(bus.Facts, item => bus.Text(item.Text) == "read staged bytes");
+        Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
+    }
+
+    [Fact]
+    public async Task Binary_read_failure_saves_and_publishes_nothing()
+    {
+        var bus = new FakeConversationBus();
+        var command = bus.Start(Launch(Package()));
+        var reference = new MissionContentReference(Guid.NewGuid(), 1, ConversationBodies.Sha256Hex([255]), "application/octet-stream", MissionContentKind.Input);
+        var named = bus.AddCommandBody(command.CommandId, "mission-inputs", JsonSerializer.Serialize(
+            new MissionNamedInputs([], new() { ["task"] = reference }), ConversationContractsJsonContext.StrictMissionInputs.MissionNamedInputs));
+        command = command with { Goal = named, NamedInputs = named };
+        var processor = new MissionCommandProcessor(new ThrowingExpertRunner());
+        await Assert.ThrowsAsync<ConversationBodyReadException>(() => processor.ProcessAsync(command, "dev", null,
+            (_, _) => throw new InvalidOperationException("No save expected."), bus, bus.ReadAsync, default,
+            (_, _) => throw new ConversationBodyReadException(ConversationBodyReadFailure.Status, "not found")));
+        Assert.Empty(bus.Sent);
+    }
     [Fact]
     public async Task Earlier_turns_reach_the_run_as_chat_history_and_the_goal_stays_the_root_input()
     {

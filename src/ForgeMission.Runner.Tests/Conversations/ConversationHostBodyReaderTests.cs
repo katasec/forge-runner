@@ -14,6 +14,77 @@ public sealed class ConversationHostBodyReaderTests
     private const string Text = "héllo body";
 
     [Fact]
+    public async Task Successful_headers_do_not_end_the_body_read_timeout()
+    {
+        var pipe = new System.IO.Pipelines.Pipe();
+        var reference = new MissionContentReference(Guid.NewGuid(), 1, ConversationBodies.Sha256Hex([255]),
+            "application/octet-stream", MissionContentKind.Input);
+        var handler = new HostBodyRouteHandler(_ => [255])
+        {
+            ConfigureResponse = response =>
+            {
+                response.Content = new StreamContent(pipe.Reader.AsStream());
+                response.Content.Headers.ContentLength = 1;
+                response.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(reference.ContentType);
+                response.Headers.ETag = new($"\"sha256:{reference.Sha256}\"");
+                response.Headers.Add("X-Forge-Content-Id", reference.ContentId.ToString("D"));
+                response.Headers.Add("X-Forge-Content-Sha256", reference.Sha256);
+            },
+        };
+        var operation = HostBodyRouteHandler.Reader(handler).ReadContentAsync(Guid.NewGuid(), Guid.NewGuid(), reference, default);
+        try
+        {
+            Assert.Single(handler.Requests);
+            Assert.False(operation.IsCompleted);
+            var failure = await Assert.ThrowsAsync<ConversationBodyReadException>(() =>
+                operation.WaitAsync(ConversationHostBodyReader.RequestTimeout + TimeSpan.FromSeconds(5)));
+            Assert.Equal(ConversationBodyReadFailure.Timeout, failure.Failure);
+        }
+        finally
+        {
+            await pipe.Writer.CompleteAsync();
+            if (!operation.IsCompleted)
+                try { await operation; } catch (ConversationBodyReadException) { }
+            await pipe.Reader.CompleteAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("headers")]
+    [InlineData("hash")]
+    [InlineData("length")]
+    [InlineData("parameterized")]
+    [InlineData("parameters")]
+    public async Task Binary_content_checks_canonical_route_descriptor_and_bytes(string fault)
+    {
+        byte[] bytes = [0, 255, 128];
+        var reference = new MissionContentReference(Guid.NewGuid(), bytes.Length, ConversationBodies.Sha256Hex(bytes),
+            fault is "parameterized" or "parameters" ? "application/octet-stream;charset=utf-8" : "application/octet-stream", MissionContentKind.Input);
+        var handler = new HostBodyRouteHandler(_ => fault == "hash" ? [1, 255, 128] : bytes)
+        {
+            ConfigureResponse = response =>
+            {
+                response.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(reference.ContentType);
+                if (fault == "parameters") response.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse("application/octet-stream;charset=ascii");
+                response.Content.Headers.ContentLength = reference.ByteLength;
+                response.Headers.ETag = new($"\"sha256:{reference.Sha256}\"");
+                response.Headers.Add("X-Forge-Content-Id", reference.ContentId.ToString("D"));
+                if (fault != "headers") response.Headers.Add("X-Forge-Content-Sha256", reference.Sha256);
+                if (fault == "length") response.Content.Headers.ContentLength = reference.ByteLength - 1;
+            },
+        };
+        var reader = HostBodyRouteHandler.Reader(handler);
+        var conversation = Guid.NewGuid();
+        var member = Guid.NewGuid();
+        if (fault is "valid" or "parameterized") Assert.Equal(bytes, await reader.ReadContentAsync(conversation, member, reference, default));
+        else await Assert.ThrowsAsync<ConversationBodyReadException>(() => reader.ReadContentAsync(conversation, member, reference, default));
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal($"/conversations/{conversation:D}/contents/{reference.ContentId:D}", request.RequestUri!.AbsolutePath);
+        Assert.Equal(member.ToString("D"), Assert.Single(request.Headers.GetValues(ConversationMemberHeader.Name)));
+    }
+
+    [Fact]
     public async Task Reads_a_body_through_the_host_route_as_the_member()
     {
         var conversationId = Guid.NewGuid();
