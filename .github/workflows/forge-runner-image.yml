@@ -21,6 +21,13 @@ name: forge-runner image
 # repo Write; package restore works with GITHUB_TOKEN. Both ACR and ghcr pushes are verified.
 
 on:
+  pull_request:
+    paths:
+      - 'Dockerfile.runner'
+      - '.github/workflows/forge-runner-image.yml'
+      - 'scripts/verify-process-hosting.py'
+      - 'README.md'
+      - 'src/ForgeMission.Runner/README.md'
   push:
     tags:
       - 'forge-runner-v*'      # e.g. forge-runner-v0.2.0 -> image tag 0.2.0
@@ -31,16 +38,72 @@ on:
         required: true
 
 permissions:
-  id-token: write              # OIDC federation to Azure
   contents: read
-  packages: write              # read the private NuGet feed + push the ghcr image
 
 jobs:
-  build-push:
-    runs-on: ubuntu-latest
-    environment: forge-ui-image   # shared "push image to ACR" env (see header)
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: ubuntu-latest
+            architecture: amd64
+          - host: ubuntu-24.04-arm
+            architecture: arm64
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: read
+    env:
+      NUGET_AUTH_TOKEN: ${{ secrets.NUGET_AUTH_TOKEN != '' && secrets.NUGET_AUTH_TOKEN || secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Verify normal Runner build and tests
+        run: |
+          dotnet restore src/ForgeMission.Runner.slnx --configfile nuget.config
+          dotnet build src/ForgeMission.Runner.slnx -c Release --no-restore -warnaserror
+          env -u MCL_API_KEY dotnet test src/ForgeMission.Runner.Tests/ForgeMission.Runner.Tests.csproj -c Release --no-build -warnaserror
+          python3 -m py_compile scripts/verify-process-hosting.py
+      - uses: docker/setup-buildx-action@v3
+      - name: Build actual image locally without publication
+        run: |
+          docker buildx build --load --platform linux/${{ matrix.architecture }} \
+            --secret id=nuget_token,env=NUGET_AUTH_TOKEN \
+            --build-arg SOURCE_REVISION=${{ github.sha }} \
+            --label org.opencontainers.image.revision=${{ github.sha }} \
+            -f Dockerfile.runner -t forge-runner:verify-${{ github.sha }}-${{ matrix.architecture }} .
+      - name: Verify actual process hosting
+        run: |
+          python3 scripts/verify-process-hosting.py \
+            forge-runner:verify-${{ github.sha }}-${{ matrix.architecture }} artifacts/process-hosting
+      - name: Preserve process and image evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runner-hosting-${{ github.sha }}-${{ matrix.architecture }}
+          path: artifacts/process-hosting/
+          if-no-files-found: warn
+
+  build-push:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: forge-ui-image   # shared "push image to ACR" env (see header)
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Require a merged-main source before publication
+        run: git merge-base --is-ancestor HEAD origin/main
 
       - name: Resolve version
         id: ver
@@ -75,6 +138,7 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - name: Build + push image
+        id: image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -87,6 +151,8 @@ jobs:
           # The git SHA becomes the runner's engine version (saved-continuation compatibility).
           build-args: |
             SOURCE_REVISION=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
           secrets: |
             nuget_token=${{ secrets.NUGET_AUTH_TOKEN != '' && secrets.NUGET_AUTH_TOKEN || secrets.GITHUB_TOKEN }}
           tags: |
@@ -95,3 +161,25 @@ jobs:
             ${{ vars.ACR_LOGIN_SERVER }}/forge-runner:dev-latest
             ghcr.io/katasec/forge-runner:${{ steps.ver.outputs.version }}
             ghcr.io/katasec/forge-runner:latest
+
+      - name: Record immutable published image identities
+        env:
+          IMAGE_VERSION: ${{ steps.ver.outputs.version }}
+          ACR_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          mkdir -p artifacts/image-publication
+          printf '%s\n' "$GITHUB_SHA" > artifacts/image-publication/source.txt
+          printf '%s\n' "$IMAGE_DIGEST" > artifacts/image-publication/build-digest.txt
+          docker buildx imagetools inspect "$ACR_SERVER/forge-runner:$IMAGE_VERSION" --raw > artifacts/image-publication/acr-index.json
+          docker buildx imagetools inspect "ghcr.io/katasec/forge-runner:$IMAGE_VERSION" --raw > artifacts/image-publication/ghcr-index.json
+          docker buildx imagetools inspect "$ACR_SERVER/forge-runner:$IMAGE_VERSION" > artifacts/image-publication/acr-platform-digests.txt
+          docker buildx imagetools inspect "ghcr.io/katasec/forge-runner:$IMAGE_VERSION" > artifacts/image-publication/ghcr-platform-digests.txt
+
+      - name: Preserve publication evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runner-image-publication-${{ github.sha }}
+          path: artifacts/image-publication/
+          if-no-files-found: warn
