@@ -70,6 +70,10 @@ flowchart LR
 
 ## Important flows and constraints
 
+- The image's fixed tini entrypoint owns container PID1, forwards signals to its direct .NET
+  child and reaps orphans. Runner/.NET owns its direct execution children; it does not own
+  container-wide reaping. Init startup failure has no bare-dotnet fallback. This is process
+  hosting, not a sandbox or a change to the persistent Host / ephemeral Runner boundary.
 - `/run` is a stateless one-shot: no conversation history, no tool declarations, no pause. The Runner holds no datastore.
 - Tool loops exist only on the durable path: a root-scoped tool pause becomes a progress fact for the Host, which keeps the saved continuation; the Runner never obtains Desktop/Bob capability providers.
 - The `/v1` wire doors (spec-bound Claude Code / OpenAI wires) keep Core's in-process transcript-replay cache; a miss re-runs enrichment.
