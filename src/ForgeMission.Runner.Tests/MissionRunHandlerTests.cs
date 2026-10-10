@@ -4,11 +4,33 @@ using ForgeMission.Core.Runtime;
 using ForgeMission.Runner.Contracts;
 using ForgeMission.Runner.Settlement;
 using Microsoft.Extensions.Logging.Abstractions;
+using ForgeMission.Conversations.Contracts;
 
 namespace ForgeMission.Runner.Tests;
 
 public sealed class MissionRunHandlerTests : IDisposable
 {
+    [Fact]
+    public async Task Durable_workspace_uses_verified_relative_paths_and_cleans_segment_files()
+    {
+        var bytes = new byte[] { 0, 255, 128 };
+        var reference = new MissionContentReference(Guid.NewGuid(), bytes.Length, ConversationBodies.Sha256Hex(bytes),
+            "application/pdf", MissionContentKind.Input);
+        var inputs = new MissionNamedInputs([], new() { ["task"] = reference });
+        var package = Conversations.GenericDurableMissionProcessorTests.Package();
+        var workspace = await RunWorkspace.CreateAsync(inputs, package, (_, _) => Task.FromResult(bytes), default);
+        var root = workspace.Root;
+        using (workspace)
+        {
+            Assert.Equal("inputs/task/content.pdf", workspace.ContextVars["task"]);
+            Assert.Equal(reference.Sha256, workspace.ExecutionWorkspace!.ArtifactPaths["inputs/task/content.pdf"]);
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(root, "inputs", "task", "content.pdf")));
+            Assert.Equal(package.ResolvedExperts[0].ExpertMarkdown,
+                await File.ReadAllTextAsync(Path.Combine(root, "experts", "Researcher", "expert.md")));
+        }
+        Assert.False(Directory.Exists(root));
+    }
+
     private readonly string _missionDirectory =
         Path.Combine(Path.GetTempPath(), $"forge-runner-one-shot-{Guid.NewGuid():N}");
 

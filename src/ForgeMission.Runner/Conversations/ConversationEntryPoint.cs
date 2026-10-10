@@ -70,16 +70,15 @@ internal static class ConversationEntryPoint
         => !string.IsNullOrWhiteSpace(options.MissionCommandListenConnectionString)
            || !string.IsNullOrWhiteSpace(options.FullyQualifiedNamespace);
 
-    /// <summary>The <c>default</c> profile plus one binding for every name Core lets a durable step
-    /// select. A missing binding fails startup, so an admitted package always finds its profile.</summary>
+    /// <summary>The existing default and anthropic deployment bindings. Host admission limits
+    /// packages to one of these profiles; a missing binding fails startup.</summary>
     private static IReadOnlyDictionary<string, ProviderProfile> ReadProfiles(IConfiguration configuration)
     {
         var profiles = new Dictionary<string, ProviderProfile>(StringComparer.Ordinal)
         {
             [DurableMissionPackageValidator.DefaultProviderProfile] = ReadDefaultProvider(configuration).Profile(),
         };
-        foreach (var name in DurableMissionPackageValidator.ProviderProfiles)
-            profiles[name] = RunnerDefaultProviderOptions.NamedProfile(configuration, name);
+        profiles["anthropic"] = RunnerDefaultProviderOptions.NamedProfile(configuration, "anthropic");
         return profiles;
     }
 

@@ -168,7 +168,7 @@ public sealed class AzureServiceBusMissionCommandConsumer(
                 saveSessionAsync: saveSessionAsync,
                 publisher: publisher,
                 readBodyAsync: (reference, readCt) => bodies.ReadAsync(command.ConversationId, command.MemberId, reference, readCt),
-                ct);
+                ct, readContentAsync: (reference, readCt) => bodies.ReadContentAsync(command.ConversationId, command.MemberId, reference, readCt));
         }
         catch (ConversationBodyReadException exception)
         {
@@ -191,7 +191,7 @@ public sealed class AzureServiceBusMissionCommandConsumer(
     /// tokens at the default profile's model.</summary>
     internal string? ModelFor(ConversationCommand command) =>
         profiles[GenericDurableMissionExecutor.TryPackage(command.Launch?.Package, out var validated, out _)
-            ? validated!.ProviderProfile
+            ? validated!.ProviderProfileNames.SingleOrDefault() ?? DurableMissionPackageValidator.DefaultProviderProfile
             : DurableMissionPackageValidator.DefaultProviderProfile].Model;
 
     /// <summary>Each command is one segment of its run (segment = command id), so a paused-then-

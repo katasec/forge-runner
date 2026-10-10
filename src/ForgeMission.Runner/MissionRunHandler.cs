@@ -6,6 +6,9 @@ using ForgeMission.Core.Runtime;
 using ForgeMission.Parser;
 using ForgeMission.Runner.Contracts;
 using ForgeMission.Runner.Settlement;
+using ForgeMission.Conversations.Contracts;
+using ForgeMission.Runner.Conversations;
+using System.Collections.Concurrent;
 
 namespace ForgeMission.Runner;
 
@@ -237,6 +240,44 @@ internal sealed class RunWorkspace : IDisposable
 
     public string Root { get; }
     public Dictionary<string, string> ContextVars { get; }
+    public PipelineExecutionWorkspace? ExecutionWorkspace { get; private init; }
+
+    public static async Task<RunWorkspace> CreateAsync(MissionNamedInputs inputs, DurableMissionPackage package,
+        Func<MissionContentReference, CancellationToken, Task<byte[]>> readContentAsync, CancellationToken ct)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "forge-run", Guid.NewGuid().ToString("N"));
+        var registry = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        var workspace = new RunWorkspace(root, new(inputs.Strings, StringComparer.Ordinal))
+            { ExecutionWorkspace = new PipelineExecutionWorkspace(root, registry) };
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "inputs"));
+            Directory.CreateDirectory(Path.Combine(root, "outputs"));
+            foreach (var expert in package.ResolvedExperts)
+            {
+                var directory = Path.Combine(root, "experts", expert.Name);
+                Directory.CreateDirectory(directory);
+                await File.WriteAllTextAsync(Path.Combine(directory, "expert.md"), expert.ExpertMarkdown, ct);
+            }
+            foreach (var (name, reference) in inputs.Artifacts)
+            {
+                var extension = reference.ContentType switch
+                { "image/png" => "png", "image/jpeg" => "jpg", "application/pdf" => "pdf", _ => "bin" };
+                var relative = $"inputs/{name}/content.{extension}";
+                var path = Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
+                var bytes = await readContentAsync(reference, ct);
+                if (bytes.LongLength != reference.ByteLength || ConversationBodies.Sha256Hex(bytes) != reference.Sha256)
+                    throw new ConversationBodyReadException(ConversationBodyReadFailure.HashMismatch, "Input content does not match its reference.");
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                await File.WriteAllBytesAsync(path, bytes, ct);
+                workspace.ContextVars.Add(name, relative);
+                if (!registry.TryAdd(relative, reference.Sha256))
+                    throw new InvalidOperationException("Input content path is duplicated.");
+            }
+            return workspace;
+        }
+        catch { workspace.Dispose(); throw; }
+    }
 
     public static async Task<RunWorkspace> CreateAsync(
         IReadOnlyList<RunArtifact>? inputArtifacts,

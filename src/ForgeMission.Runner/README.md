@@ -70,10 +70,14 @@ flowchart LR
 
 ## Important flows and constraints
 
-- Explicit named-input starts (`NamedInputs` non-null and equal to `Goal`) emit Error/Failed with
-  `Named mission inputs are not executable on this runner version.` before package, body or provider
-  reads. Normalized text (`NamedInputs != Goal`) and historic null references retain their text path.
-  This temporary activation guard is removed with the later Runner input materialization/execution support.
+- Durable named inputs use the canonical Host `contents` query with the command's member header.
+  Every start/resume verifies the descriptor, exact byte length and SHA-256 before saving the
+  execution boundary, then stages files under fresh scratch `inputs/<name>/content.{png,jpg,pdf,bin}`.
+  Core 0.1.8 receives named strings and relative paths plus its runtime-only workspace/verified-path
+  registry. Expert markdown is staged beneath `experts/<name>` and execution keeps expert-relative
+  cwd. Pause/resume rematerializes bytes; checkpoints never contain scratch absolute paths.
+  Existing body-read failures abandon for broker retry, and the existing workspace owner cleans
+  each segment. Text, progress, recovery and settlement retain their existing paths.
 - The image's fixed tini entrypoint owns container PID1, forwards signals to its direct .NET
   child and reaps orphans. Runner/.NET owns its direct execution children; it does not own
   container-wide reaping. Init startup failure has no bare-dotnet fallback. This is process

@@ -56,28 +56,80 @@ public sealed class ConversationHostBodyReader(HttpClient http)
         return Encoding.UTF8.GetString(bytes);
     }
 
-    private async Task<byte[]> FetchAsync(Guid conversationId, Guid member, Guid bodyId, CancellationToken ct)
+    public async Task<byte[]> ReadContentAsync(Guid conversationId, Guid? memberId,
+        MissionContentReference reference, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, ConversationBodies.Route(conversationId, bodyId));
+        if (memberId is not { } member || member == Guid.Empty)
+            throw new ConversationBodyReadException(ConversationBodyReadFailure.NoMember, "The command carries no content member.");
+        if (reference.ByteLength < 0 || reference.ByteLength > MissionContentLimits.MaxContentBytes)
+            throw new ConversationBodyReadException(ConversationBodyReadFailure.SizeMismatch, "Content exceeds its fixed size bound.");
+        var bytes = await FetchAsync(conversationId, member, reference.ContentId, ct, reference);
+        if (bytes.LongLength != reference.ByteLength)
+            throw new ConversationBodyReadException(ConversationBodyReadFailure.SizeMismatch, "Content length does not match.");
+        if (ConversationBodies.Sha256Hex(bytes) != reference.Sha256)
+            throw new ConversationBodyReadException(ConversationBodyReadFailure.HashMismatch, "Content SHA-256 does not match.");
+        return bytes;
+    }
+
+    private async Task<byte[]> FetchAsync(Guid conversationId, Guid member, Guid bodyId, CancellationToken ct,
+        MissionContentReference? content = null)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(RequestTimeout);
+        var route = content is null ? ConversationBodies.Route(conversationId, bodyId)
+            : $"/conversations/{conversationId:D}/contents/{bodyId:D}";
+        using var request = new HttpRequestMessage(HttpMethod.Get, route);
         request.Headers.Add(ConversationMemberHeader.Name, member.ToString("D"));
         try
         {
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             if (response.StatusCode != HttpStatusCode.OK)
                 throw new ConversationBodyReadException(ConversationBodyReadFailure.Status,
                     $"The Conversation Host answered {(int)response.StatusCode} for body {bodyId:N}.");
-            return await response.Content.ReadAsByteArrayAsync(ct);
+            if (content is null) return await response.Content.ReadAsByteArrayAsync(deadline.Token);
+            VerifyContentHeaders(response, content);
+            return await ReadBoundedContentAsync(response.Content, content.ByteLength, deadline.Token);
         }
         catch (HttpRequestException exception)
         {
             throw new ConversationBodyReadException(ConversationBodyReadFailure.Transport,
                 $"Body {bodyId:N} could not be read from the Conversation Host.", exception);
         }
-        catch (TaskCanceledException exception) when (!ct.IsCancellationRequested)
+        catch (IOException exception) when (content is not null)
+        {
+            throw new ConversationBodyReadException(ConversationBodyReadFailure.Transport, "Content stream could not be read.", exception);
+        }
+        catch (OperationCanceledException exception) when (!ct.IsCancellationRequested)
         {
             throw new ConversationBodyReadException(ConversationBodyReadFailure.Timeout,
                 $"Body {bodyId:N} was not read within {RequestTimeout.TotalSeconds:0} s.", exception);
         }
+    }
+
+    private static void VerifyContentHeaders(HttpResponseMessage response, MissionContentReference reference)
+    {
+        if (response.Content.Headers.ContentLength != reference.ByteLength)
+            throw new ConversationBodyReadException(ConversationBodyReadFailure.SizeMismatch, "Content length header does not match.");
+        if (response.Content.Headers.ContentType?.ToString() != reference.ContentType ||
+            response.Headers.ETag?.Tag != $"\"sha256:{reference.Sha256}\"" ||
+            !response.Headers.TryGetValues("X-Forge-Content-Id", out var ids) || !ids.SequenceEqual([reference.ContentId.ToString("D")]) ||
+            !response.Headers.TryGetValues("X-Forge-Content-Sha256", out var hashes) || !hashes.SequenceEqual([reference.Sha256]))
+            throw new ConversationBodyReadException(ConversationBodyReadFailure.HashMismatch, "Content descriptor headers do not match.");
+    }
+
+    private static async Task<byte[]> ReadBoundedContentAsync(HttpContent content, long length, CancellationToken ct)
+    {
+        await using var source = await content.ReadAsStreamAsync(ct);
+        using var output = new MemoryStream();
+        var buffer = new byte[81920];
+        int read;
+        while ((read = await source.ReadAsync(buffer, ct)) != 0)
+        {
+            if (output.Length + read > length)
+                throw new ConversationBodyReadException(ConversationBodyReadFailure.SizeMismatch, "Content exceeds its declared length.");
+            output.Write(buffer, 0, read);
+        }
+        return output.ToArray();
     }
 
     private static void Verify(ConversationBodyReference reference, byte[] bytes)
