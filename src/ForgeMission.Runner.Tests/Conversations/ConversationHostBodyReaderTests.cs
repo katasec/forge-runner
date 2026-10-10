@@ -25,7 +25,7 @@ public sealed class ConversationHostBodyReaderTests
             {
                 response.Content = new StreamContent(pipe.Reader.AsStream());
                 response.Content.Headers.ContentLength = 1;
-                response.Content.Headers.ContentType = new(reference.ContentType);
+                response.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(reference.ContentType);
                 response.Headers.ETag = new($"\"sha256:{reference.Sha256}\"");
                 response.Headers.Add("X-Forge-Content-Id", reference.ContentId.ToString("D"));
                 response.Headers.Add("X-Forge-Content-Sha256", reference.Sha256);
@@ -54,16 +54,19 @@ public sealed class ConversationHostBodyReaderTests
     [InlineData("headers")]
     [InlineData("hash")]
     [InlineData("length")]
+    [InlineData("parameterized")]
+    [InlineData("parameters")]
     public async Task Binary_content_checks_canonical_route_descriptor_and_bytes(string fault)
     {
         byte[] bytes = [0, 255, 128];
         var reference = new MissionContentReference(Guid.NewGuid(), bytes.Length, ConversationBodies.Sha256Hex(bytes),
-            "application/octet-stream", MissionContentKind.Input);
+            fault is "parameterized" or "parameters" ? "application/octet-stream;charset=utf-8" : "application/octet-stream", MissionContentKind.Input);
         var handler = new HostBodyRouteHandler(_ => fault == "hash" ? [1, 255, 128] : bytes)
         {
             ConfigureResponse = response =>
             {
-                response.Content.Headers.ContentType = new(reference.ContentType);
+                response.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(reference.ContentType);
+                if (fault == "parameters") response.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse("application/octet-stream;charset=ascii");
                 response.Content.Headers.ContentLength = reference.ByteLength;
                 response.Headers.ETag = new($"\"sha256:{reference.Sha256}\"");
                 response.Headers.Add("X-Forge-Content-Id", reference.ContentId.ToString("D"));
@@ -74,7 +77,7 @@ public sealed class ConversationHostBodyReaderTests
         var reader = HostBodyRouteHandler.Reader(handler);
         var conversation = Guid.NewGuid();
         var member = Guid.NewGuid();
-        if (fault == "valid") Assert.Equal(bytes, await reader.ReadContentAsync(conversation, member, reference, default));
+        if (fault is "valid" or "parameterized") Assert.Equal(bytes, await reader.ReadContentAsync(conversation, member, reference, default));
         else await Assert.ThrowsAsync<ConversationBodyReadException>(() => reader.ReadContentAsync(conversation, member, reference, default));
         var request = Assert.Single(handler.Requests);
         Assert.Equal($"/conversations/{conversation:D}/contents/{reference.ContentId:D}", request.RequestUri!.AbsolutePath);

@@ -110,7 +110,8 @@ public sealed class ConversationHostBodyReader(HttpClient http)
     {
         if (response.Content.Headers.ContentLength != reference.ByteLength)
             throw new ConversationBodyReadException(ConversationBodyReadFailure.SizeMismatch, "Content length header does not match.");
-        if (response.Content.Headers.ContentType?.ToString() != reference.ContentType ||
+        if (!System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(reference.ContentType, out var expectedType) ||
+            !expectedType.Equals(response.Content.Headers.ContentType) ||
             response.Headers.ETag?.Tag != $"\"sha256:{reference.Sha256}\"" ||
             !response.Headers.TryGetValues("X-Forge-Content-Id", out var ids) || !ids.SequenceEqual([reference.ContentId.ToString("D")]) ||
             !response.Headers.TryGetValues("X-Forge-Content-Sha256", out var hashes) || !hashes.SequenceEqual([reference.Sha256]))

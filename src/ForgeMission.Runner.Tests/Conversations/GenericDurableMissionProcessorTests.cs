@@ -74,6 +74,54 @@ public sealed class GenericDurableMissionProcessorTests
     }
 
     [Fact]
+    public async Task Staged_binary_reaches_Core_exec_with_expert_cwd_relative_context_and_segment_cleanup()
+    {
+        const string mission = "mission Durable(task) = {\n Extract -> Researcher\n}\n";
+        const string script = "import json,os,sys; i=json.load(sys.stdin); p=i['task']; print(json.dumps({'result':{'bytes':list(open(p,'rb').read()),'cwd':os.getcwd(),'cwd_matches':os.path.samefile(os.getcwd(),os.path.join(os.environ['FORGE_WORK_DIR'],'experts','Extract')),'path':p,'work':os.environ['FORGE_WORK_DIR']}}))";
+        var extract = "---\nname: Extract\nkind: exec\ninput: task\noutput: result\ncommand: python3\ninputs: [task]\noutputKey: result\nargs: " +
+            JsonSerializer.Serialize(new[] { "-c", script }) + "\n---\nRead the staged input.";
+        const string researcher = "---\nname: Researcher\nkind: llm\ninput: result\noutput: answer\n---\n{{result}}";
+        DurableResolvedExpert[] experts = [
+            new("Extract", "inline", "experts/Extract/expert.md", Hash(extract), extract),
+            new("Researcher", "inline", "experts/Researcher/expert.md", Hash(researcher), researcher)];
+        var input = new DurableMissionPackageInput(1, "", mission, "Durable", "task", experts.Select(expert =>
+            new DurableResolvedExpertInput(expert.Name, expert.LockSource, expert.LockPath, expert.LockHash, expert.ExpertMarkdown)).ToArray());
+        var package = new DurableMissionPackage(1, DurableMissionPackageValidator.ComputeHash(input), mission, "Durable", "task", experts);
+        byte[] bytes = [0, 255, 128];
+        var reference = new MissionContentReference(Guid.NewGuid(), bytes.Length, ConversationBodies.Sha256Hex(bytes),
+            "application/octet-stream", MissionContentKind.Input);
+        var bus = new FakeConversationBus();
+        var command = bus.Start(Launch(package));
+        var named = bus.AddCommandBody(command.CommandId, "mission-inputs", JsonSerializer.Serialize(
+            new MissionNamedInputs([], new() { ["task"] = reference }), ConversationContractsJsonContext.StrictMissionInputs.MissionNamedInputs));
+        command = command with { Goal = named, NamedInputs = named };
+        string? scratch = null;
+        var processor = new MissionCommandProcessor(new FakeExpertRunner((expert, context) =>
+        {
+            Assert.Equal("Researcher", expert.Name);
+            Assert.Equal("inputs/task/content.bin", context["task"]);
+            using var result = JsonDocument.Parse(Assert.IsType<string>(context["result"]));
+            var value = result.RootElement;
+            Assert.Equal(bytes, value.GetProperty("bytes").EnumerateArray().Select(item => item.GetByte()).ToArray());
+            scratch = value.GetProperty("work").GetString()!;
+            Assert.True(value.GetProperty("cwd_matches").GetBoolean());
+            Assert.EndsWith(Path.Combine("experts", "Extract"), value.GetProperty("cwd").GetString(), StringComparison.Ordinal);
+            Assert.Equal(Path.Combine(scratch, "inputs", "task", "content.bin"), value.GetProperty("path").GetString());
+            Assert.True(File.Exists(Path.Combine(scratch, "experts", "Extract", "expert.md")));
+            return new StepEnvelope("read staged bytes");
+        }));
+
+        await processor.ProcessAsync(command, "dev", null, (_, _) => Task.CompletedTask, bus, bus.ReadAsync, default,
+            (item, _) => { Assert.Equal(reference, item); return Task.FromResult(bytes); });
+
+        Assert.True(scratch is not null, string.Join("; ", bus.Facts.Select(item => bus.Text(item.Reason))));
+        Assert.False(Directory.Exists(scratch));
+        Assert.True(bus.Facts[^1].RunStatus == ConversationRunStatus.Completed, string.Join("; ", bus.Facts.Select(item => bus.Text(item.Reason))));
+        Assert.Contains(bus.Facts, item => bus.Text(item.Text) == "read staged bytes");
+        Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
+    }
+
+    [Fact]
     public async Task Binary_read_failure_saves_and_publishes_nothing()
     {
         var bus = new FakeConversationBus();
