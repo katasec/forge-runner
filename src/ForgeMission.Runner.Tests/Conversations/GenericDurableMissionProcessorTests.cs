@@ -49,15 +49,24 @@ public sealed class GenericDurableMissionProcessorTests
         var bus = new FakeConversationBus();
         var bytes = new byte[] { 0, 255, 128 };
         var reference = new MissionContentReference(Guid.NewGuid(), bytes.Length, ConversationBodies.Sha256Hex(bytes), "application/octet-stream", MissionContentKind.Input);
-        var start = bus.Start(Launch(Package(agent: true), MissionHandsProfile.ProjectWorkspace));
+        var package = Package(agent: true);
+        var asset = new DurableMissionAsset("experts/Researcher/data.bin", "application/octet-stream", bytes, "sha256:" + ConversationBodies.Sha256Hex(bytes));
+        var packageInput = new DurableMissionPackageInput(1, "", package.MissionSource, package.RootMissionName, package.RootInputName,
+            package.ResolvedExperts.Select(expert => new DurableResolvedExpertInput(expert.Name, expert.LockSource, expert.LockPath, expert.LockHash, expert.ExpertMarkdown)).ToArray(),
+            [new(asset.Path, asset.ContentType, asset.Bytes, asset.Sha256)]);
+        package = package with { Assets = [asset], PackageHash = DurableMissionPackageValidator.ComputeHash(packageInput) };
+        var start = bus.Start(Launch(package, MissionHandsProfile.ProjectWorkspace));
         var named = bus.AddCommandBody(start.CommandId, "mission-inputs", JsonSerializer.Serialize(
             new MissionNamedInputs([], new() { ["task"] = reference }), ConversationContractsJsonContext.StrictMissionInputs.MissionNamedInputs));
         start = start with { Goal = named, NamedInputs = named };
         var reads = 0;
         Task<byte[]> Read(MissionContentReference item, CancellationToken ct)
         { Assert.Equal(reference, item); reads++; return Task.FromResult(bytes); }
-        var first = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
+        string? firstDirectory = null;
+        var first = new MissionCommandProcessor(new FakeExpertRunner((expert, context) =>
         {
+            firstDirectory = expert.ExpertDirectory;
+            Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(firstDirectory!, "data.bin")));
             Assert.Equal("inputs/task/content.bin", context["task"]);
             context["tool_calls"] = (IReadOnlyList<FunctionCallContent>)[new FunctionCallContent("provider-call", "Read",
                 new Dictionary<string, object?> { ["file_path"] = "notes.txt" })];
@@ -66,9 +75,18 @@ public sealed class GenericDurableMissionProcessorTests
         var waiting = await first.ProcessAsync(start, "dev", null, (_, _) => Task.CompletedTask, bus, bus.ReadAsync, default, Read);
         var paused = Assert.Single(bus.Facts, item => item.Kind == ConversationEventKind.MissionHandsRequested);
         var resume = bus.Resume(start, paused, "tool answer");
-        var fresh = new MissionCommandProcessor(new FakeExpertRunner((_, context) =>
-        { Assert.Equal("inputs/task/content.bin", context["task"]); return new StepEnvelope("resumed"); }), "same-engine");
+        Assert.False(Directory.Exists(firstDirectory));
+        string? freshDirectory = null;
+        var fresh = new MissionCommandProcessor(new FakeExpertRunner((expert, context) =>
+        {
+            freshDirectory = expert.ExpertDirectory;
+            Assert.NotEqual(firstDirectory, freshDirectory);
+            Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(freshDirectory!, "data.bin")));
+            Assert.Equal("inputs/task/content.bin", context["task"]);
+            return new StepEnvelope("resumed");
+        }), "same-engine");
         await fresh.ProcessAsync(resume, "dev", waiting, (_, _) => Task.CompletedTask, bus, bus.ReadAsync, default, Read);
+        Assert.False(Directory.Exists(freshDirectory));
         Assert.Equal(2, reads);
         Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
     }
@@ -77,16 +95,20 @@ public sealed class GenericDurableMissionProcessorTests
     public async Task Staged_binary_reaches_Core_exec_with_expert_cwd_relative_context_and_segment_cleanup()
     {
         const string mission = "mission Durable(task) = {\n Extract -> Researcher\n}\n";
-        const string script = "import json,os,sys; i=json.load(sys.stdin); p=i['task']; print(json.dumps({'result':{'bytes':list(open(p,'rb').read()),'cwd':os.getcwd(),'cwd_matches':os.path.samefile(os.getcwd(),os.path.join(os.environ['FORGE_WORK_DIR'],'experts','Extract')),'path':p,'work':os.environ['FORGE_WORK_DIR']}}))";
+        const string script = "import json,os,sys; i=json.load(sys.stdin); p=i['task']; print(json.dumps({'result':{'bytes':list(open(p,'rb').read()),'asset':list(open('data.bin','rb').read()),'cwd':os.getcwd(),'cwd_matches':os.path.samefile(os.getcwd(),os.path.join(os.environ['FORGE_WORK_DIR'],'experts','Extract')),'path':p,'work':os.environ['FORGE_WORK_DIR']}}))";
         var extract = "---\nname: Extract\nkind: exec\ninput: task\noutput: result\ncommand: python3\ninputs: [task]\noutputKey: result\nargs: " +
-            JsonSerializer.Serialize(new[] { "-c", script }) + "\n---\nRead the staged input.";
+            JsonSerializer.Serialize(new[] { "read.py" }) + "\n---\nRead the staged input.";
         const string researcher = "---\nname: Researcher\nkind: llm\ninput: result\noutput: answer\n---\n{{result}}";
         DurableResolvedExpert[] experts = [
             new("Extract", "inline", "experts/Extract/expert.md", Hash(extract), extract),
             new("Researcher", "inline", "experts/Researcher/expert.md", Hash(researcher), researcher)];
+        var scriptBytes = Encoding.UTF8.GetBytes(script);
+        DurableMissionAsset[] assets = [
+            new("experts/Extract/read.py", "text/x-python", scriptBytes, "sha256:" + ConversationBodies.Sha256Hex(scriptBytes), true),
+            new("experts/Extract/data.bin", "application/octet-stream", [42, 0, 255], "sha256:" + ConversationBodies.Sha256Hex([42, 0, 255]))];
         var input = new DurableMissionPackageInput(1, "", mission, "Durable", "task", experts.Select(expert =>
-            new DurableResolvedExpertInput(expert.Name, expert.LockSource, expert.LockPath, expert.LockHash, expert.ExpertMarkdown)).ToArray());
-        var package = new DurableMissionPackage(1, DurableMissionPackageValidator.ComputeHash(input), mission, "Durable", "task", experts);
+            new DurableResolvedExpertInput(expert.Name, expert.LockSource, expert.LockPath, expert.LockHash, expert.ExpertMarkdown)).ToArray(), assets.Select(asset => new DurableMissionAssetInput(asset.Path, asset.ContentType, asset.Bytes, asset.Sha256, asset.Executable)).ToArray());
+        var package = new DurableMissionPackage(1, DurableMissionPackageValidator.ComputeHash(input), mission, "Durable", "task", experts, assets);
         byte[] bytes = [0, 255, 128];
         var reference = new MissionContentReference(Guid.NewGuid(), bytes.Length, ConversationBodies.Sha256Hex(bytes),
             "application/octet-stream", MissionContentKind.Input);
@@ -103,7 +125,13 @@ public sealed class GenericDurableMissionProcessorTests
             using var result = JsonDocument.Parse(Assert.IsType<string>(context["result"]));
             var value = result.RootElement;
             Assert.Equal(bytes, value.GetProperty("bytes").EnumerateArray().Select(item => item.GetByte()).ToArray());
+            Assert.Equal(new byte[] { 42, 0, 255 }, value.GetProperty("asset").EnumerateArray().Select(item => item.GetByte()).ToArray());
             scratch = value.GetProperty("work").GetString()!;
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(Path.Combine(scratch, "experts", "Extract", "read.py")));
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(scratch, "experts", "Extract", "data.bin")));
+            }
             Assert.True(value.GetProperty("cwd_matches").GetBoolean());
             Assert.EndsWith(Path.Combine("experts", "Extract"), value.GetProperty("cwd").GetString(), StringComparison.Ordinal);
             Assert.Equal(Path.Combine(scratch, "inputs", "task", "content.bin"), value.GetProperty("path").GetString());

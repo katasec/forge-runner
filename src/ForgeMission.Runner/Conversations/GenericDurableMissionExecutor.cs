@@ -60,7 +60,9 @@ internal sealed class GenericDurableMissionExecutor(IReadOnlyDictionary<string, 
         return DurableMissionPackageValidator.TryValidate(new DurableMissionPackageInput(
             package.FormatVersion, package.PackageHash, package.MissionSource, package.RootMissionName,
             package.RootInputName, package.ResolvedExperts.Select(expert => new DurableResolvedExpertInput(
-                expert.Name, expert.LockSource, expert.LockPath, expert.LockHash, expert.ExpertMarkdown)).ToArray()),
+                expert.Name, expert.LockSource, expert.LockPath, expert.LockHash, expert.ExpertMarkdown)).ToArray(),
+            package.Assets?.Select(asset => asset is null ? null! : new DurableMissionAssetInput(
+                asset.Path, asset.ContentType, asset.Bytes, asset.Sha256, asset.Executable)).ToArray()),
             out validated, out reason);
     }
 

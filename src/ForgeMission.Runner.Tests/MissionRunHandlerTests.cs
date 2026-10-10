@@ -18,7 +18,8 @@ public sealed class MissionRunHandlerTests : IDisposable
             "application/pdf", MissionContentKind.Input);
         var inputs = new MissionNamedInputs([], new() { ["task"] = reference });
         var package = Conversations.GenericDurableMissionProcessorTests.Package();
-        var workspace = await RunWorkspace.CreateAsync(inputs, package, (_, _) => Task.FromResult(bytes), default);
+        Assert.True(ForgeMission.Runner.Conversations.GenericDurableMissionExecutor.TryPackage(package, out var validated, out var reason), reason);
+        var workspace = await RunWorkspace.CreateAsync(inputs, validated!, (_, _) => Task.FromResult(bytes), default);
         var root = workspace.Root;
         using (workspace)
         {

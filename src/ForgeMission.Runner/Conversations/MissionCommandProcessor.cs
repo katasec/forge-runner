@@ -169,7 +169,7 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         if (!DurableMissionPackageValidator.TryValidateInputNames(package!,
                 inputs.Strings.Keys.Concat(inputs.Artifacts.Keys).ToArray(), out var reason))
             throw new ConversationBodyReadException(ConversationBodyReadFailure.HashMismatch, reason!);
-        return await RunWorkspace.CreateAsync(inputs, command.Launch.Package!, readContentAsync ?? ((_, _) =>
+        return await RunWorkspace.CreateAsync(inputs, package!, readContentAsync ?? ((_, _) =>
             throw new ConversationBodyReadException(ConversationBodyReadFailure.Transport, "Content reader is unavailable.")), ct);
     }
 
