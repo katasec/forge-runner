@@ -70,6 +70,10 @@ flowchart LR
 
 ## Important flows and constraints
 
+- Explicit named-input starts (`NamedInputs` non-null and equal to `Goal`) emit Error/Failed with
+  `Named mission inputs are not executable on this runner version.` before package, body or provider
+  reads. Normalized text (`NamedInputs != Goal`) and historic null references retain their text path.
+  This temporary activation guard is removed with the later Runner input materialization/execution support.
 - The image's fixed tini entrypoint owns container PID1, forwards signals to its direct .NET
   child and reaps orphans. Runner/.NET owns its direct execution children; it does not own
   container-wide reaping. Init startup failure has no bare-dotnet fallback. This is process

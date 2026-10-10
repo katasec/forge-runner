@@ -74,6 +74,9 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
     private async Task<WorkerSessionState> StartAsync(ConversationCommand command, Outbox outbox, DeltaPublisher deltas,
         Func<ConversationBodyReference, CancellationToken, Task<string>> readBodyAsync, CancellationToken ct)
     {
+        if (command.NamedInputs is not null && ConversationBodies.Same(command.NamedInputs, command.Goal))
+            return await RejectStartAsync(command, "Named mission inputs are not executable on this runner version.", outbox, ct);
+
         string? packageReason = null;
         if (command.RunId is null || command.Launch?.Package is null ||
             !GenericDurableMissionExecutor.TryPackage(command.Launch.Package, out _, out packageReason))
