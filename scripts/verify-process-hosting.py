@@ -140,10 +140,10 @@ def verify_missing_init(image, names, evidence):
 def remove_containers(names, evidence):
     failures = []
     for name in names:
-        docker(evidence, "logs", name, check=False)
-        result = docker(evidence, "rm", "--force", name, check=False)
-        if result.returncode != 0:
-            failures.append(name + ": " + result.stderr)
+        try:
+            docker(evidence, "rm", "--force", name)
+        except (OSError, subprocess.TimeoutExpired, RuntimeError) as failure:
+            failures.append(name + ": " + str(failure))
     if failures:
         raise RuntimeError("Owned container cleanup failed: " + "; ".join(failures))
 
