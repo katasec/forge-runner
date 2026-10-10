@@ -242,7 +242,7 @@ internal sealed class RunWorkspace : IDisposable
     public Dictionary<string, string> ContextVars { get; }
     public PipelineExecutionWorkspace? ExecutionWorkspace { get; private init; }
 
-    public static async Task<RunWorkspace> CreateAsync(MissionNamedInputs inputs, DurableMissionPackage package,
+    public static async Task<RunWorkspace> CreateAsync(MissionNamedInputs inputs, ValidatedDurableMissionPackage package,
         Func<MissionContentReference, CancellationToken, Task<byte[]>> readContentAsync, CancellationToken ct)
     {
         var root = Path.Combine(Path.GetTempPath(), "forge-run", Guid.NewGuid().ToString("N"));
@@ -253,12 +253,7 @@ internal sealed class RunWorkspace : IDisposable
         {
             Directory.CreateDirectory(Path.Combine(root, "inputs"));
             Directory.CreateDirectory(Path.Combine(root, "outputs"));
-            foreach (var expert in package.ResolvedExperts)
-            {
-                var directory = Path.Combine(root, "experts", expert.Name);
-                Directory.CreateDirectory(directory);
-                await File.WriteAllTextAsync(Path.Combine(directory, "expert.md"), expert.ExpertMarkdown, ct);
-            }
+            await StagePackageAsync(package, root, ct);
             foreach (var (name, reference) in inputs.Artifacts)
             {
                 var extension = reference.ContentType switch
@@ -323,6 +318,25 @@ internal sealed class RunWorkspace : IDisposable
     {
         try { if (Directory.Exists(Root)) Directory.Delete(Root, recursive: true); }
         catch { /* best-effort scratch cleanup */ }
+    }
+
+    private static async Task StagePackageAsync(ValidatedDurableMissionPackage package, string root, CancellationToken ct)
+    {
+        foreach (var expert in package.Input.ResolvedExperts)
+        {
+            var directory = Path.Combine(root, "experts", expert.Name);
+            Directory.CreateDirectory(directory);
+            await File.WriteAllTextAsync(Path.Combine(directory, "expert.md"), expert.ExpertMarkdown, ct);
+        }
+        foreach (var asset in package.Input.Assets ?? [])
+        {
+            var path = Path.Combine(root, asset.Path.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await File.WriteAllBytesAsync(path, asset.Bytes, ct);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite |
+                    (asset.Executable ? UnixFileMode.UserExecute : 0));
+        }
     }
 
     private static Dictionary<string, string> BaseVars(string root, string inputDir, string outputDir) => new(StringComparer.Ordinal)
