@@ -11,6 +11,63 @@ namespace ForgeMission.Runner.Tests.Conversations;
 
 public sealed class GenericDurableMissionProcessorTests
 {
+    [Fact]
+    public async Task Queued_delta_at_trace_boundary_preserves_prior_artifact_failure()
+    {
+        var bus = new FakeConversationBus { FailFact = fact => fact.Kind == ConversationEventKind.Artifact };
+        var command = bus.Start(Launch(Package()));
+        Assert.True(GenericDurableMissionExecutor.TryPackage(command.Launch!.Package, out var package, out var reason), reason);
+        using var workspace = await RunWorkspace.CreateAsync(new([], []), package!, (_, _) => throw new InvalidOperationException(), default);
+        var directory = workspace.ExecutionWorkspace!.GetStepOutputDirectory("producer", 1);
+        Directory.CreateDirectory(directory);
+        await File.WriteAllBytesAsync(Path.Combine(directory, "result.bin"), [1]);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bus.BeforePublishAsync = async (fact, ct) =>
+        {
+            if (fact.Kind != ConversationEventKind.Artifact) return;
+            entered.SetResult();
+            await release.Task.WaitAsync(ct);
+        };
+        WorkerSessionState state = new(command.CommandId, command.RunId, WorkerSessionPhase.ExecutingProvider, 0, null);
+        Func<WorkerSessionState, CancellationToken, Task> save = (value, _) => { state = value; return Task.CompletedTask; };
+        // Core 0.1.8 parallel branches do not stream. Exercise the existing private trace boundary directly, without a production hook.
+        var owner = typeof(MissionCommandProcessor);
+        var outbox = Activator.CreateInstance(owner.GetNestedType("Outbox", System.Reflection.BindingFlags.NonPublic)!, command, "dev", save, bus)!;
+        var deltas = Activator.CreateInstance(owner.GetNestedType("DeltaPublisher", System.Reflection.BindingFlags.NonPublic)!, command, "dev", bus,
+            new ConversationDeltaBatcher(TimeProvider.System), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance)!;
+        var publish = owner.GetMethod("PublishTraceAsync", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        using var gate = new SemaphoreSlim(1, 1);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        async Task Trace(PipelineTraceEvent trace)
+        {
+            await gate.WaitAsync(deadline.Token);
+            try { await (Task<WorkerSessionState>)publish.Invoke(null, [command, state, trace, workspace, outbox, deltas, deadline.Token])!; }
+            finally { gate.Release(); }
+        }
+        var artifact = Trace(new PipelineStepCompleted("Durable", ["Durable"], "Producer", "exec", 1, new StepEnvelope("done")) { StepKey = "producer" });
+        Task delta = Task.CompletedTask;
+        try
+        {
+            await entered.Task.WaitAsync(deadline.Token);
+            delta = Trace(new PipelineStepDelta("Durable", ["Durable"], "Sibling", "llm", 1, "queued") { StepKey = "sibling" });
+            Assert.False(delta.IsCompleted);
+            release.SetResult();
+            var failure = await Assert.ThrowsAnyAsync<Exception>(() => artifact);
+            Assert.Contains("Service Bus unavailable", failure.Message);
+            Assert.Same(failure, await Assert.ThrowsAnyAsync<Exception>(() => delta));
+            Assert.DoesNotContain(bus.Facts, fact => fact.Kind == ConversationEventKind.ParticipantDelta);
+            Assert.Equal(ConversationEventKind.Artifact, JsonSerializer.Deserialize(state.PendingProgressJson!,
+                ConversationContractsJsonContext.Default.ConversationProgress)!.Kind);
+        }
+        finally
+        {
+            release.TrySetResult();
+            deadline.Cancel();
+            try { await Task.WhenAll(artifact, delta); } catch (Exception) { /* Assertions above own the expected publication failure. */ }
+        }
+    }
+
     [Theory]
     [InlineData(1, false)]
     [InlineData(1, true)]

@@ -160,6 +160,7 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
     private static async Task<WorkerSessionState> PublishTraceAsync(ConversationCommand command, WorkerSessionState state,
         PipelineTraceEvent trace, RunWorkspace workspace, Outbox outbox, DeltaPublisher deltas, CancellationToken ct)
     {
+        outbox.ThrowIfFailed();
         if (await deltas.HandleAsync(trace, ct)) return state;
         if (trace is PipelineStepCompleted { ExpertKind: "exec" } completed &&
             string.Equals(completed.Envelope.Status, "pass", StringComparison.OrdinalIgnoreCase))
@@ -341,6 +342,11 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
     {
         private WorkerOutboxFailureException? _failure;
 
+        public void ThrowIfFailed()
+        {
+            if (_failure is not null) throw _failure;
+        }
+
         public Task SaveAsync(WorkerSessionState state, CancellationToken ct) => Guard(() => saveSessionAsync(state, ct));
 
         public async Task<WorkerSessionState> SendAsync(WorkerSessionState current, OutgoingFact fact, CancellationToken ct)
@@ -370,7 +376,7 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
 
         private async Task Guard(Func<Task> action)
         {
-            if (_failure is not null) throw _failure;
+            ThrowIfFailed();
             try { await action(); }
             catch (Exception exception) { throw _failure = new WorkerOutboxFailureException(exception); }
         }
