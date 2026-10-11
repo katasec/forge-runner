@@ -95,7 +95,7 @@ public sealed class GenericDurableMissionProcessorTests
     public async Task Staged_binary_reaches_Core_exec_with_expert_cwd_relative_context_and_segment_cleanup()
     {
         const string mission = "mission Durable(task) = {\n Extract -> Researcher\n}\n";
-        const string script = "import json,os,sys; i=json.load(sys.stdin); p=i['task']; print(json.dumps({'result':{'bytes':list(open(p,'rb').read()),'asset':list(open('data.bin','rb').read()),'cwd':os.getcwd(),'cwd_matches':os.path.samefile(os.getcwd(),os.path.join(os.environ['FORGE_WORK_DIR'],'experts','Extract')),'path':p,'work':os.environ['FORGE_WORK_DIR']}}))";
+        const string script = "import json,os,sys; i=json.load(sys.stdin); p=i['task']; o=os.environ['FORGE_OUTPUT_DIR']; open(os.path.join(o,'result.bin'),'wb').write(bytes([0,255,128])); os.mkdir(os.path.join(o,'nested')); open(os.path.join(o,'nested','ignored.txt'),'w').write('ignored'); os.name!='nt' and os.mkfifo(os.path.join(o,'ignored.fifo')); os.name!='nt' and os.symlink(p,os.path.join(o,'ignored.link')); print(json.dumps({'result':{'bytes':list(open(p,'rb').read()),'asset':list(open('data.bin','rb').read()),'cwd':os.getcwd(),'cwd_matches':os.path.samefile(os.getcwd(),os.path.join(os.environ['FORGE_WORK_DIR'],'experts','Extract')),'path':p,'work':os.environ['FORGE_WORK_DIR']}}))";
         var extract = "---\nname: Extract\nkind: exec\ninput: task\noutput: result\ncommand: python3\ninputs: [task]\noutputKey: result\nargs: " +
             JsonSerializer.Serialize(new[] { "read.py" }) + "\n---\nRead the staged input.";
         const string researcher = "---\nname: Researcher\nkind: llm\ninput: result\noutput: answer\n---\n{{result}}";
@@ -145,6 +145,14 @@ public sealed class GenericDurableMissionProcessorTests
         Assert.True(scratch is not null, string.Join("; ", bus.Facts.Select(item => bus.Text(item.Reason))));
         Assert.False(Directory.Exists(scratch));
         Assert.True(bus.Facts[^1].RunStatus == ConversationRunStatus.Completed, string.Join("; ", bus.Facts.Select(item => bus.Text(item.Reason))));
+        var artifactFact = Assert.Single(bus.Facts, item => item.Kind == ConversationEventKind.Artifact);
+        var artifact = artifactFact.Artifact!;
+        Assert.Equal(MissionContentKind.Output, artifact.Content!.Kind);
+        Assert.StartsWith("outputs/", artifact.RelativePath);
+        Assert.EndsWith("/1/result.bin", artifact.RelativePath);
+        Assert.Equal(new byte[] { 0, 255, 128 }, Assert.Single(bus.ContentChunks).Bytes.ToArray());
+        Assert.Equal(ConversationBodies.Sha256Hex([0, 255, 128]), artifact.Content.Sha256);
+        Assert.True(bus.Sent.IndexOf(bus.ContentChunks[0]) < bus.Sent.IndexOf(artifactFact));
         Assert.Contains(bus.Facts, item => bus.Text(item.Text) == "read staged bytes");
         Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
     }

@@ -19,6 +19,31 @@ public sealed class AzureServiceBusConversationProgressPublisher(ServiceBusSende
     public Task PublishAsync(ConversationProgress progress, string tenantId, CancellationToken ct) =>
         sender.SendMessageAsync(FactMessage(progress, tenantId), ct);
 
+    public Task PublishContentChunkAsync(MissionContentChunkEnvelope chunk, string tenantId, CancellationToken ct) =>
+        sender.SendMessageAsync(ContentChunkMessage(chunk, tenantId), ct);
+
+    internal static ServiceBusMessage ContentChunkMessage(MissionContentChunkEnvelope chunk, string tenantId)
+    {
+        var message = new ServiceBusMessage(chunk.Bytes)
+        {
+            MessageId = ConversationDeterministicIds.BodyChunk(chunk.Reference.ContentId, chunk.Index).ToString("N"),
+            SessionId = chunk.ConversationId.ToString("N"), ContentType = "application/octet-stream",
+        };
+        message.ApplicationProperties[TenantProperty] = tenantId;
+        message.ApplicationProperties[MissionContentChunkProperties.MessageKind] = MissionContentChunkProperties.ContentChunk;
+        message.ApplicationProperties[MissionContentChunkProperties.ConversationId] = chunk.ConversationId.ToString("N");
+        message.ApplicationProperties[MissionContentChunkProperties.RunId] = chunk.OwnerCommandId.ToString("N");
+        message.ApplicationProperties[MissionContentChunkProperties.Slot] = chunk.Slot;
+        message.ApplicationProperties[MissionContentChunkProperties.ContentId] = chunk.Reference.ContentId.ToString("N");
+        message.ApplicationProperties[MissionContentChunkProperties.ContentBytes] = chunk.Reference.ByteLength;
+        message.ApplicationProperties[MissionContentChunkProperties.ContentSha256] = chunk.Reference.Sha256;
+        message.ApplicationProperties[MissionContentChunkProperties.ContentType] = chunk.Reference.ContentType;
+        message.ApplicationProperties[MissionContentChunkProperties.ContentKind] = "output";
+        message.ApplicationProperties[MissionContentChunkProperties.ChunkIndex] = chunk.Index;
+        message.ApplicationProperties[MissionContentChunkProperties.ChunkCount] = chunk.Count;
+        return message;
+    }
+
     /// <summary>A body chunk (B6): raw bytes, the chunk properties, and a deterministic
     /// <c>MessageId</c> so a resend is dropped by duplicate detection.</summary>
     internal static ServiceBusMessage ChunkMessage(Guid conversationId, string tenantId, ConversationBodyReference body, ConversationBodyChunk chunk)

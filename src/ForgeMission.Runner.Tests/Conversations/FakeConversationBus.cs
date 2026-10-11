@@ -24,6 +24,13 @@ internal sealed class FakeConversationBus : IConversationProgressPublisher
     public List<ConversationProgress> Facts => Sent.OfType<ConversationProgress>().ToList();
 
     public List<SentChunk> Chunks => Sent.OfType<SentChunk>().ToList();
+    public List<MissionContentChunkEnvelope> ContentChunks => Sent.OfType<MissionContentChunkEnvelope>().ToList();
+
+    public Task PublishContentChunkAsync(MissionContentChunkEnvelope chunk, string tenantId, CancellationToken ct)
+    {
+        Sent.Add(chunk with { Bytes = chunk.Bytes.ToArray() });
+        return Task.CompletedTask;
+    }
 
     /// <summary>When it returns true for a fact, that publish throws.</summary>
     public Func<ConversationProgress, bool> FailFact { get; set; } = _ => false;
