@@ -13,6 +13,26 @@ public sealed class MissionRunHandlerTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Output_filename_limit_counts_UTF8_bytes_independently_of_relative_path(bool tooLong)
+    {
+        var package = Conversations.GenericDurableMissionProcessorTests.Package();
+        Assert.True(ForgeMission.Runner.Conversations.GenericDurableMissionExecutor.TryPackage(package, out var validated, out var reason), reason);
+        using var workspace = await RunWorkspace.CreateAsync(new([], []), validated!, (_, _) => throw new InvalidOperationException(), default);
+        var directory = workspace.ExecutionWorkspace!.GetStepOutputDirectory("filename-boundary", 1);
+        Directory.CreateDirectory(directory);
+        var name = new string('é', 64) + (tooLong ? "a" : "");
+        Assert.Equal(tooLong ? 129 : 128, System.Text.Encoding.UTF8.GetByteCount(name));
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(Path.GetRelativePath(workspace.Root, Path.Combine(directory, name))) < 256);
+        await File.WriteAllBytesAsync(Path.Combine(directory, name), [1]);
+        if (tooLong)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => workspace.CollectStepOutputsAsync(Guid.NewGuid(), "filename-boundary", 1, default));
+        else
+            Assert.Equal(name, Assert.Single(await workspace.CollectStepOutputsAsync(Guid.NewGuid(), "filename-boundary", 1, default)).Artifact.FileName);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Produced_files_register_for_later_exec_or_fail_before_exceeding_count(bool exceedCount)
     {
         const string source = "mission Durable(task) = { Reader }";

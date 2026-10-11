@@ -329,7 +329,8 @@ internal sealed class RunWorkspace : IDisposable
             if (_outputCount == 32 || info.Length > MissionContentLimits.MaxContentBytes - _outputBytes)
                 throw new InvalidOperationException("Produced outputs exceed the 32-file or 100 MiB run limit.");
             var relative = Path.GetRelativePath(Root, path).Replace(Path.DirectorySeparatorChar, '/');
-            if (System.Text.Encoding.UTF8.GetByteCount(relative) > 256 || Path.GetFileName(path).Any(c => c is '\\' or ':' || char.IsControl(c)))
+            if (System.Text.Encoding.UTF8.GetByteCount(relative) > 256 || System.Text.Encoding.UTF8.GetByteCount(info.Name) > 128 ||
+                info.Name.Any(c => c is '\\' or ':' || char.IsControl(c)))
                 throw new InvalidOperationException("Produced output path is invalid.");
             await using var stream = File.OpenRead(path);
             var bytes = new byte[checked((int)info.Length)];

@@ -339,6 +339,8 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
     private sealed class Outbox(ConversationCommand command, string tenantId,
         Func<WorkerSessionState, CancellationToken, Task> saveSessionAsync, IConversationProgressPublisher publisher)
     {
+        private WorkerOutboxFailureException? _failure;
+
         public Task SaveAsync(WorkerSessionState state, CancellationToken ct) => Guard(() => saveSessionAsync(state, ct));
 
         public async Task<WorkerSessionState> SendAsync(WorkerSessionState current, OutgoingFact fact, CancellationToken ct)
@@ -366,10 +368,11 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
             return sent;
         }
 
-        private static async Task Guard(Func<Task> action)
+        private async Task Guard(Func<Task> action)
         {
+            if (_failure is not null) throw _failure;
             try { await action(); }
-            catch (Exception exception) { throw new WorkerOutboxFailureException(exception); }
+            catch (Exception exception) { throw _failure = new WorkerOutboxFailureException(exception); }
         }
     }
 
