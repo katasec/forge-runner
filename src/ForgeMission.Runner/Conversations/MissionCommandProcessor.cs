@@ -96,19 +96,19 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         var state = new WorkerSessionState(command.CommandId, command.RunId, WorkerSessionPhase.ExecutingProvider, 0, null,
             command.Launch.Package.PackageHash);
         await outbox.SaveAsync(state, ct);
+        using var progressGate = new SemaphoreSlim(1, 1);
         async Task Trace(PipelineTraceEvent trace, CancellationToken innerCt)
         {
-            if (await deltas.HandleAsync(trace, innerCt)) return;
-            if (StepFact(command, state.NextProgressOrdinal, trace) is { } fact) state = await outbox.SendAsync(state, fact, innerCt);
+            await progressGate.WaitAsync(innerCt);
+            try { state = await PublishTraceAsync(command, state, trace, workspace, outbox, deltas, innerCt); }
+            finally { progressGate.Release(); }
         }
 
         MissionResult result;
         try { result = await _executor.RunAsync(command.Launch.Package, workspace.ContextVars, workspace.ExecutionWorkspace, history, command.Launch.Profile, Trace, ct); }
         catch (Exception exception) when (!ct.IsCancellationRequested && exception is not WorkerOutboxFailureException)
         { result = new MissionResult(command.MissionRef, string.Empty, MissionStatus.Fail, exception.Message); }
-        if (result.Pause is { } pause)
-            return await PauseAsync(command, state, pause, outbox, ct);
-        return await CompleteAsync(command, state, result, outbox, ct);
+        return await FinishExecutionAsync(command, state, result, outbox, progressGate, ct);
     }
 
     private async Task<WorkerSessionState> ContinueAsync(ConversationCommand command, WorkerSessionState? session,
@@ -127,10 +127,12 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
             return await RejectContinuationAsync(command, session, MissionChatHistory.InvalidReason, outbox, ct);
         var state = session! with { CurrentCommandId = command.CommandId, Phase = WorkerSessionPhase.ExecutingProvider };
         await outbox.SaveAsync(state, ct);
+        using var progressGate = new SemaphoreSlim(1, 1);
         async Task Trace(PipelineTraceEvent trace, CancellationToken innerCt)
         {
-            if (await deltas.HandleAsync(trace, innerCt)) return;
-            if (StepFact(command, state.NextProgressOrdinal, trace) is { } fact) state = await outbox.SendAsync(state, fact, innerCt);
+            await progressGate.WaitAsync(innerCt);
+            try { state = await PublishTraceAsync(command, state, trace, workspace, outbox, deltas, innerCt); }
+            finally { progressGate.Release(); }
         }
         MissionResult result;
         try { result = await _executor.ResumeAsync(command.Launch!.Package!, command.Launch.Profile, history, workspace.ExecutionWorkspace, continuation,
@@ -140,8 +142,38 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         if (result.Failure is { } failure and (PipelineFailure.InvalidContinuation or PipelineFailure.DuplicateContinuation
                 or PipelineFailure.LateContinuation))
             result = result with { FailReason = $"Continuation rejected ({failure}); retry the turn." };
-        if (result.Pause is { } pause) return await PauseAsync(command, state, pause, outbox, ct);
-        return await CompleteAsync(command, state, result, outbox, ct);
+        return await FinishExecutionAsync(command, state, result, outbox, progressGate, ct);
+    }
+
+    private async Task<WorkerSessionState> FinishExecutionAsync(ConversationCommand command, WorkerSessionState state,
+        MissionResult result, Outbox outbox, SemaphoreSlim progressGate, CancellationToken ct)
+    {
+        await progressGate.WaitAsync(ct);
+        try
+        {
+            return result.Pause is { } pause ? await PauseAsync(command, state, pause, outbox, ct)
+                : await CompleteAsync(command, state, result, outbox, ct);
+        }
+        finally { progressGate.Release(); }
+    }
+
+    private static async Task<WorkerSessionState> PublishTraceAsync(ConversationCommand command, WorkerSessionState state,
+        PipelineTraceEvent trace, RunWorkspace workspace, Outbox outbox, DeltaPublisher deltas, CancellationToken ct)
+    {
+        outbox.ThrowIfFailed();
+        if (await deltas.HandleAsync(trace, ct)) return state;
+        if (trace is PipelineStepCompleted { ExpertKind: "exec" } completed &&
+            string.Equals(completed.Envelope.Status, "pass", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var (artifact, bytes) in await workspace.CollectStepOutputsAsync(command.RunId!.Value, trace.StepKey, trace.Attempt, ct))
+            {
+                state = await outbox.SendAsync(state, ConversationFacts.Artifact(command,
+                    FactId(command, state.NextProgressOrdinal), trace.Attempt, artifact, bytes), ct);
+                workspace.RegisterOutput(artifact);
+            }
+        }
+        return StepFact(command, state.NextProgressOrdinal, trace) is { } fact
+            ? await outbox.SendAsync(state, fact, ct) : state;
     }
 
     private static async Task<RunWorkspace> MaterializeInputsAsync(ConversationCommand command,
@@ -308,12 +340,21 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
     private sealed class Outbox(ConversationCommand command, string tenantId,
         Func<WorkerSessionState, CancellationToken, Task> saveSessionAsync, IConversationProgressPublisher publisher)
     {
+        private WorkerOutboxFailureException? _failure;
+
+        public void ThrowIfFailed()
+        {
+            if (_failure is not null) throw _failure;
+        }
+
         public Task SaveAsync(WorkerSessionState state, CancellationToken ct) => Guard(() => saveSessionAsync(state, ct));
 
         public async Task<WorkerSessionState> SendAsync(WorkerSessionState current, OutgoingFact fact, CancellationToken ct)
         {
             foreach (var body in fact.Bodies)
                 await Guard(() => publisher.PublishBodyAsync(command.ConversationId, body, tenantId, ct));
+            foreach (var chunk in fact.ContentChunks ?? [])
+                await Guard(() => publisher.PublishContentChunkAsync(chunk, tenantId, ct));
             var pending = current with { PendingProgressJson = JsonSerializer.Serialize(fact.Fact, ConversationContractsJsonContext.Default.ConversationProgress) };
             await SaveAsync(pending, ct);
             await Guard(() => publisher.PublishAsync(fact.Fact, tenantId, ct));
@@ -333,10 +374,11 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
             return sent;
         }
 
-        private static async Task Guard(Func<Task> action)
+        private async Task Guard(Func<Task> action)
         {
+            ThrowIfFailed();
             try { await action(); }
-            catch (Exception exception) { throw new WorkerOutboxFailureException(exception); }
+            catch (Exception exception) { throw _failure = new WorkerOutboxFailureException(exception); }
         }
     }
 

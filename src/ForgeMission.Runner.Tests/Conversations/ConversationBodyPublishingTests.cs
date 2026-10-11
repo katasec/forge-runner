@@ -251,6 +251,28 @@ public sealed class ConversationBodyPublishingTests
         Assert.DoesNotContain("\"hi\"", message.Body.ToString(), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Output_chunks_use_existing_raw_envelope_and_run_bound_deterministic_ids()
+    {
+        var command = new FakeConversationBus().Start(null);
+        byte[] bytes = [0, 255, 128];
+        var relative = "outputs/" + new string('a', 64) + "/1/result.bin";
+        var content = new MissionContentReference(ConversationDeterministicIds.Body(command.RunId!.Value,
+            "mission-content/output/" + relative["outputs/".Length..]), bytes.Length,
+            ConversationBodies.Sha256Hex(bytes), "application/octet-stream", MissionContentKind.Output);
+        var fact = ConversationFacts.Artifact(command, Guid.NewGuid(), 1,
+            new(content.ContentId.ToString("N"), content.ContentType, "result.bin", content, relative), bytes);
+        var chunk = Assert.Single(fact.ContentChunks!);
+        var message = AzureServiceBusConversationProgressPublisher.ContentChunkMessage(chunk, "tenant");
+        Assert.Equal(bytes, message.Body.ToArray());
+        Assert.Equal(command.ConversationId.ToString("N"), message.SessionId);
+        Assert.Equal(ConversationDeterministicIds.BodyChunk(content.ContentId, 0).ToString("N"), message.MessageId);
+        Assert.Equal("tenant", message.ApplicationProperties["tenant_id"]);
+        Assert.True(MissionContentChunkProperties.TryRead(message.ApplicationProperties.ToDictionary(), message.Body.ToMemory(), out var restored));
+        Assert.Equal(command.RunId, restored.OwnerCommandId);
+        Assert.Equal(content, restored.Reference);
+    }
+
     private static MissionCommandProcessor Processor(string reply) =>
         new(new FakeExpertRunner((_, _) => new StepEnvelope(reply)));
 

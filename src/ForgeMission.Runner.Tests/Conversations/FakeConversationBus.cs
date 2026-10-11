@@ -24,9 +24,17 @@ internal sealed class FakeConversationBus : IConversationProgressPublisher
     public List<ConversationProgress> Facts => Sent.OfType<ConversationProgress>().ToList();
 
     public List<SentChunk> Chunks => Sent.OfType<SentChunk>().ToList();
+    public List<MissionContentChunkEnvelope> ContentChunks => Sent.OfType<MissionContentChunkEnvelope>().ToList();
+
+    public Task PublishContentChunkAsync(MissionContentChunkEnvelope chunk, string tenantId, CancellationToken ct)
+    {
+        Sent.Add(chunk with { Bytes = chunk.Bytes.ToArray() });
+        return Task.CompletedTask;
+    }
 
     /// <summary>When it returns true for a fact, that publish throws.</summary>
     public Func<ConversationProgress, bool> FailFact { get; set; } = _ => false;
+    public Func<ConversationProgress, CancellationToken, Task> BeforePublishAsync { get; set; } = (_, _) => Task.CompletedTask;
 
     /// <summary>When it returns true for a chunk, that send throws (the process dies mid-body).</summary>
     public Func<ConversationBodyReference, int, bool> FailChunk { get; set; } = (_, _) => false;
@@ -41,12 +49,12 @@ internal sealed class FakeConversationBus : IConversationProgressPublisher
         return Task.CompletedTask;
     }
 
-    public Task PublishAsync(ConversationProgress progress, string tenantId, CancellationToken ct)
+    public async Task PublishAsync(ConversationProgress progress, string tenantId, CancellationToken ct)
     {
+        await BeforePublishAsync(progress, ct);
         if (FailFact(progress))
             throw new InvalidOperationException("Service Bus unavailable.");
         Sent.Add(progress);
-        return Task.CompletedTask;
     }
 
     /// <summary>The text of a body the runner sent, reassembled from its chunks in index order.</summary>

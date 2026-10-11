@@ -102,3 +102,5 @@ flowchart LR
 - [Architecture](https://github.com/katasec/mission-control-language/blob/main/docs/design/architecture.md)
 - [Forge architecture](https://github.com/katasec/mission-control-language/blob/main/docs/design/forge-architecture.md)
 - [Security architecture](https://github.com/katasec/mission-control-language/blob/main/docs/design/security-architecture.md)
+
+- Completed generic exec steps collect only top-level regular files from Core's per-step output directory, bounded to 32 files/100 MiB per segment. The existing conversation outbox sends raw content chunks before the Artifact fact, then registers the verified relative path in the live Core workspace for later steps. The Host independently enforces cumulative run limits and canonical acceptance. Pause output-manifest transport and fresh-segment rehydration follow separately; this change does not claim them.

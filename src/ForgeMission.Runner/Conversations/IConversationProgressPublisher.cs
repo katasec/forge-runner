@@ -11,5 +11,7 @@ public interface IConversationProgressPublisher
     /// session (Phase 54 Task 8). Callers send a fact's bodies before the fact.</summary>
     Task PublishBodyAsync(Guid conversationId, ConversationBody body, string tenantId, CancellationToken ct);
 
+    Task PublishContentChunkAsync(MissionContentChunkEnvelope chunk, string tenantId, CancellationToken ct);
+
     Task PublishAsync(ConversationProgress progress, string tenantId, CancellationToken ct);
 }

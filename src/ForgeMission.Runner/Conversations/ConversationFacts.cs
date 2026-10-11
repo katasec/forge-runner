@@ -5,7 +5,8 @@ namespace ForgeMission.Runner.Conversations;
 
 /// <summary>A progress fact ready to send, with the bodies its references name (Phase 54 Task 8).
 /// The bodies go out as chunk messages before the fact, in the same session.</summary>
-internal sealed record OutgoingFact(ConversationProgress Fact, IReadOnlyList<ConversationBody> Bodies);
+internal sealed record OutgoingFact(ConversationProgress Fact, IReadOnlyList<ConversationBody> Bodies,
+    IReadOnlyList<MissionContentChunkEnvelope>? ContentChunks = null);
 
 /// <summary>A body the runner produced is larger than <see cref="ConversationBodyLimits.MaxBodyBytes"/>.
 /// Its message is short and fixed, so it can itself be an Error reason.</summary>
@@ -44,6 +45,17 @@ internal static class ConversationFacts
 
     public static OutgoingFact RunStatus(ConversationCommand command, Guid eventId, ConversationRunStatus status) =>
         new(Progress(command, eventId, ConversationEventKind.RunStatus, attempt: null) with { RunStatus = status }, []);
+
+    public static OutgoingFact Artifact(ConversationCommand command, Guid eventId, int attempt,
+        ConversationArtifactReference artifact, byte[] bytes)
+    {
+        var content = artifact.Content!;
+        var body = new ConversationBody(new(content.ContentId, bytes.Length, content.Sha256), bytes);
+        var slot = "output/" + artifact.RelativePath!["outputs/".Length..];
+        var chunks = ConversationBodies.Chunks(body).Select(chunk => new MissionContentChunkEnvelope(command.ConversationId,
+            command.RunId!.Value, slot, content, chunk.Index, chunk.Count, chunk.Bytes)).ToArray();
+        return new(Progress(command, eventId, ConversationEventKind.Artifact, attempt) with { Artifact = artifact }, [], chunks);
+    }
 
     /// <summary>The hands request fact: its arguments and the saved continuation are both bodies of
     /// the request's own id, which is also the fact's event id.</summary>

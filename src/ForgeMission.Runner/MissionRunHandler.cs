@@ -241,6 +241,8 @@ internal sealed class RunWorkspace : IDisposable
     public string Root { get; }
     public Dictionary<string, string> ContextVars { get; }
     public PipelineExecutionWorkspace? ExecutionWorkspace { get; private init; }
+    private int _outputCount;
+    private long _outputBytes;
 
     public static async Task<RunWorkspace> CreateAsync(MissionNamedInputs inputs, ValidatedDurableMissionPackage package,
         Func<MissionContentReference, CancellationToken, Task<byte[]>> readContentAsync, CancellationToken ct)
@@ -314,11 +316,70 @@ internal sealed class RunWorkspace : IDisposable
         return outputs;
     }
 
+    public async Task<IReadOnlyList<(ConversationArtifactReference Artifact, byte[] Bytes)>> CollectStepOutputsAsync(
+        Guid runId, string stepKey, int attempt, CancellationToken ct)
+    {
+        var directory = ExecutionWorkspace!.GetStepOutputDirectory(stepKey, attempt);
+        var results = new List<(ConversationArtifactReference, byte[])>();
+        if (!Directory.Exists(directory)) return results;
+        foreach (var path in Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal))
+        {
+            var info = new FileInfo(path);
+            if (!IsRegularFile(info)) continue;
+            if (_outputCount == 32 || info.Length > MissionContentLimits.MaxContentBytes - _outputBytes)
+                throw new InvalidOperationException("Produced outputs exceed the 32-file or 100 MiB run limit.");
+            var relative = Path.GetRelativePath(Root, path).Replace(Path.DirectorySeparatorChar, '/');
+            if (System.Text.Encoding.UTF8.GetByteCount(relative) > 256 || System.Text.Encoding.UTF8.GetByteCount(info.Name) > 128 ||
+                info.Name.Any(c => c is '\\' or ':' || char.IsControl(c)))
+                throw new InvalidOperationException("Produced output path is invalid.");
+            await using var stream = File.OpenRead(path);
+            var bytes = new byte[checked((int)info.Length)];
+            await stream.ReadExactlyAsync(bytes, ct);
+            if (stream.ReadByte() != -1) throw new IOException("Produced output changed while being collected.");
+            var slot = "output/" + relative["outputs/".Length..];
+            var content = new MissionContentReference(ConversationDeterministicIds.Body(runId, "mission-content/" + slot),
+                bytes.LongLength, ConversationBodies.Sha256Hex(bytes), ContentTypeFor(path), MissionContentKind.Output);
+            results.Add((new(content.ContentId.ToString("N"), content.ContentType, info.Name, content, relative), bytes));
+            _outputCount++;
+            _outputBytes += bytes.LongLength;
+        }
+        return results;
+    }
+
+    public void RegisterOutput(ConversationArtifactReference artifact) =>
+        ((ConcurrentDictionary<string, string>)ExecutionWorkspace!.ArtifactPaths).AddOrUpdate(
+            artifact.RelativePath!, artifact.Content!.Sha256, (_, previous) => previous == artifact.Content.Sha256
+                ? previous : throw new InvalidOperationException("Produced output path has different content."));
+
     public void Dispose()
     {
         try { if (Directory.Exists(Root)) Directory.Delete(Root, recursive: true); }
         catch { /* best-effort scratch cleanup */ }
     }
+
+    private static bool IsRegularFile(FileInfo info)
+    {
+        if (OperatingSystem.IsWindows())
+            return (info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) == 0;
+        if (LStat(info.FullName, out var status) != 0)
+            throw new IOException("Could not inspect produced output file.", new System.ComponentModel.Win32Exception(
+                System.Runtime.InteropServices.Marshal.GetLastPInvokeError()));
+        var mode = OperatingSystem.IsMacOS() ? status.MacMode :
+            System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64
+                ? status.LinuxArm64Mode : status.LinuxX64Mode;
+        return (mode & 0xf000) == 0x8000;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit, Size = 256)]
+    private struct NativeFileStatus
+    {
+        [System.Runtime.InteropServices.FieldOffset(4)] public ushort MacMode;
+        [System.Runtime.InteropServices.FieldOffset(16)] public uint LinuxArm64Mode;
+        [System.Runtime.InteropServices.FieldOffset(24)] public uint LinuxX64Mode;
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "lstat", SetLastError = true)]
+    private static extern int LStat(string path, out NativeFileStatus status);
 
     private static async Task StagePackageAsync(ValidatedDurableMissionPackage package, string root, CancellationToken ct)
     {

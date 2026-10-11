@@ -11,6 +11,133 @@ namespace ForgeMission.Runner.Tests.Conversations;
 
 public sealed class GenericDurableMissionProcessorTests
 {
+    [Fact]
+    public async Task Queued_delta_at_trace_boundary_preserves_prior_artifact_failure()
+    {
+        var bus = new FakeConversationBus { FailFact = fact => fact.Kind == ConversationEventKind.Artifact };
+        var command = bus.Start(Launch(Package()));
+        Assert.True(GenericDurableMissionExecutor.TryPackage(command.Launch!.Package, out var package, out var reason), reason);
+        using var workspace = await RunWorkspace.CreateAsync(new([], []), package!, (_, _) => throw new InvalidOperationException(), default);
+        var directory = workspace.ExecutionWorkspace!.GetStepOutputDirectory("producer", 1);
+        Directory.CreateDirectory(directory);
+        await File.WriteAllBytesAsync(Path.Combine(directory, "result.bin"), [1]);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bus.BeforePublishAsync = async (fact, ct) =>
+        {
+            if (fact.Kind != ConversationEventKind.Artifact) return;
+            entered.SetResult();
+            await release.Task.WaitAsync(ct);
+        };
+        WorkerSessionState state = new(command.CommandId, command.RunId, WorkerSessionPhase.ExecutingProvider, 0, null);
+        Func<WorkerSessionState, CancellationToken, Task> save = (value, _) => { state = value; return Task.CompletedTask; };
+        // Core 0.1.8 parallel branches do not stream. Exercise the existing private trace boundary directly, without a production hook.
+        var owner = typeof(MissionCommandProcessor);
+        var outbox = Activator.CreateInstance(owner.GetNestedType("Outbox", System.Reflection.BindingFlags.NonPublic)!, command, "dev", save, bus)!;
+        var deltas = Activator.CreateInstance(owner.GetNestedType("DeltaPublisher", System.Reflection.BindingFlags.NonPublic)!, command, "dev", bus,
+            new ConversationDeltaBatcher(TimeProvider.System), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance)!;
+        var publish = owner.GetMethod("PublishTraceAsync", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        using var gate = new SemaphoreSlim(1, 1);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        async Task Trace(PipelineTraceEvent trace)
+        {
+            await gate.WaitAsync(deadline.Token);
+            try { await (Task<WorkerSessionState>)publish.Invoke(null, [command, state, trace, workspace, outbox, deltas, deadline.Token])!; }
+            finally { gate.Release(); }
+        }
+        var artifact = Trace(new PipelineStepCompleted("Durable", ["Durable"], "Producer", "exec", 1, new StepEnvelope("done")) { StepKey = "producer" });
+        Task delta = Task.CompletedTask;
+        try
+        {
+            await entered.Task.WaitAsync(deadline.Token);
+            delta = Trace(new PipelineStepDelta("Durable", ["Durable"], "Sibling", "llm", 1, "queued") { StepKey = "sibling" });
+            Assert.False(delta.IsCompleted);
+            release.SetResult();
+            var failure = await Assert.ThrowsAnyAsync<Exception>(() => artifact);
+            Assert.Contains("Service Bus unavailable", failure.Message);
+            Assert.Same(failure, await Assert.ThrowsAnyAsync<Exception>(() => delta));
+            Assert.DoesNotContain(bus.Facts, fact => fact.Kind == ConversationEventKind.ParticipantDelta);
+            Assert.Equal(ConversationEventKind.Artifact, JsonSerializer.Deserialize(state.PendingProgressJson!,
+                ConversationContractsJsonContext.Default.ConversationProgress)!.Kind);
+        }
+        finally
+        {
+            release.TrySetResult();
+            deadline.Cancel();
+            try { await Task.WhenAll(artifact, delta); } catch (Exception) { /* Assertions above own the expected publication failure. */ }
+        }
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    [InlineData(17, false)]
+    public async Task Parallel_outputs_serialize_delayed_publication_pending_state_and_aggregate_reservations(int files, bool failPublish)
+    {
+        var barrier = Path.Combine(Path.GetTempPath(), "forge-output-barrier-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(barrier);
+        var bus = new FakeConversationBus();
+        var command = bus.Start(Launch(ParallelOutputPackage(files)), barrier);
+        var entered = new TaskCompletionSource<ConversationProgress>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var artifactPublishes = 0;
+        bus.BeforePublishAsync = async (fact, ct) =>
+        {
+            if (fact.Kind != ConversationEventKind.Artifact || Interlocked.Increment(ref artifactPublishes) != 1) return;
+            entered.SetResult(fact);
+            await release.Task.WaitAsync(ct);
+        };
+        bus.FailFact = fact => failPublish && fact.Kind == ConversationEventKind.Artifact && artifactPublishes == 1;
+        WorkerSessionState? saved = null;
+        var processor = new MissionCommandProcessor(new ThrowingExpertRunner());
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var run = processor.ProcessAsync(command, "dev", null, (state, _) =>
+            { saved = state; return Task.CompletedTask; }, bus, bus.ReadAsync, deadline.Token);
+        try
+        {
+            var pending = await entered.Task.WaitAsync(deadline.Token);
+            Assert.True(File.Exists(Path.Combine(barrier, "Left")) && File.Exists(Path.Combine(barrier, "Right")));
+            Assert.Equal(pending.EventId, JsonSerializer.Deserialize(saved!.PendingProgressJson!,
+                ConversationContractsJsonContext.Default.ConversationProgress)!.EventId);
+            Assert.DoesNotContain(bus.Facts, fact => fact.Kind == ConversationEventKind.Artifact);
+            release.SetResult();
+            if (failPublish)
+            {
+                await Assert.ThrowsAnyAsync<Exception>(() => run);
+                Assert.Equal(pending.EventId, JsonSerializer.Deserialize(saved!.PendingProgressJson!,
+                    ConversationContractsJsonContext.Default.ConversationProgress)!.EventId);
+                var chunksBefore = bus.ContentChunks.Count;
+                bus.FailFact = _ => false;
+                await ProcessAsync(new MissionCommandProcessor(new ThrowingExpertRunner()), command, saved, bus);
+                Assert.Equal(chunksBefore, bus.ContentChunks.Count);
+                Assert.Equal(pending.EventId, Assert.Single(bus.Facts, fact => fact.Kind == ConversationEventKind.Artifact).EventId);
+                Assert.Equal(ConversationRunStatus.Interrupted, bus.Facts[^1].RunStatus);
+                return;
+            }
+            var final = await run;
+            var artifacts = bus.Facts.Where(fact => fact.Kind == ConversationEventKind.Artifact).ToArray();
+            Assert.Equal(files == 1 ? 2 : 17, artifacts.Length);
+            Assert.Equal(artifacts.Length, bus.ContentChunks.Count);
+            Assert.Equal(bus.Facts.Count, bus.Facts.Select(fact => fact.EventId).Distinct().Count());
+            Assert.Equal(Enumerable.Range(0, bus.Facts.Count).Select(index => ConversationDeterministicIds.Progress(command.CommandId, index)),
+                bus.Facts.Select(fact => fact.EventId));
+            Assert.Null(final.PendingProgressJson);
+            Assert.Equal(bus.Facts.Count, final.NextProgressOrdinal);
+            Assert.Equal(files == 1 ? ConversationRunStatus.Completed : ConversationRunStatus.Failed, bus.Facts[^1].RunStatus);
+            if (files == 1)
+                Assert.Equal(new byte[] { 1, 2 }, bus.ContentChunks.Select(chunk => Assert.Single(chunk.Bytes.ToArray())).Order().ToArray());
+            else
+                Assert.Contains("32-file", bus.Text(Assert.Single(bus.Facts, fact => fact.Kind == ConversationEventKind.Error).Reason));
+        }
+        finally
+        {
+            release.TrySetResult();
+            deadline.Cancel();
+            try { await run; } catch (Exception) { /* The assertions above own the expected publication failure. */ }
+            Directory.Delete(barrier, true);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -95,7 +222,7 @@ public sealed class GenericDurableMissionProcessorTests
     public async Task Staged_binary_reaches_Core_exec_with_expert_cwd_relative_context_and_segment_cleanup()
     {
         const string mission = "mission Durable(task) = {\n Extract -> Researcher\n}\n";
-        const string script = "import json,os,sys; i=json.load(sys.stdin); p=i['task']; print(json.dumps({'result':{'bytes':list(open(p,'rb').read()),'asset':list(open('data.bin','rb').read()),'cwd':os.getcwd(),'cwd_matches':os.path.samefile(os.getcwd(),os.path.join(os.environ['FORGE_WORK_DIR'],'experts','Extract')),'path':p,'work':os.environ['FORGE_WORK_DIR']}}))";
+        const string script = "import json,os,sys; i=json.load(sys.stdin); p=i['task']; o=os.environ['FORGE_OUTPUT_DIR']; open(os.path.join(o,'result.bin'),'wb').write(bytes([0,255,128])); os.mkdir(os.path.join(o,'nested')); open(os.path.join(o,'nested','ignored.txt'),'w').write('ignored'); os.name!='nt' and os.mkfifo(os.path.join(o,'ignored.fifo')); os.name!='nt' and os.symlink(p,os.path.join(o,'ignored.link')); print(json.dumps({'result':{'bytes':list(open(p,'rb').read()),'asset':list(open('data.bin','rb').read()),'cwd':os.getcwd(),'cwd_matches':os.path.samefile(os.getcwd(),os.path.join(os.environ['FORGE_WORK_DIR'],'experts','Extract')),'path':p,'work':os.environ['FORGE_WORK_DIR']}}))";
         var extract = "---\nname: Extract\nkind: exec\ninput: task\noutput: result\ncommand: python3\ninputs: [task]\noutputKey: result\nargs: " +
             JsonSerializer.Serialize(new[] { "read.py" }) + "\n---\nRead the staged input.";
         const string researcher = "---\nname: Researcher\nkind: llm\ninput: result\noutput: answer\n---\n{{result}}";
@@ -145,6 +272,14 @@ public sealed class GenericDurableMissionProcessorTests
         Assert.True(scratch is not null, string.Join("; ", bus.Facts.Select(item => bus.Text(item.Reason))));
         Assert.False(Directory.Exists(scratch));
         Assert.True(bus.Facts[^1].RunStatus == ConversationRunStatus.Completed, string.Join("; ", bus.Facts.Select(item => bus.Text(item.Reason))));
+        var artifactFact = Assert.Single(bus.Facts, item => item.Kind == ConversationEventKind.Artifact);
+        var artifact = artifactFact.Artifact!;
+        Assert.Equal(MissionContentKind.Output, artifact.Content!.Kind);
+        Assert.StartsWith("outputs/", artifact.RelativePath);
+        Assert.EndsWith("/1/result.bin", artifact.RelativePath);
+        Assert.Equal(new byte[] { 0, 255, 128 }, Assert.Single(bus.ContentChunks).Bytes.ToArray());
+        Assert.Equal(ConversationBodies.Sha256Hex([0, 255, 128]), artifact.Content.Sha256);
+        Assert.True(bus.Sent.IndexOf(bus.ContentChunks[0]) < bus.Sent.IndexOf(artifactFact));
         Assert.Contains(bus.Facts, item => bus.Text(item.Text) == "read staged bytes");
         Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
     }
@@ -559,6 +694,26 @@ public sealed class GenericDurableMissionProcessorTests
         var input = new DurableMissionPackageInput(1, "", mission, "Durable", "task", [
             new DurableResolvedExpertInput(entry.Name, entry.LockSource, entry.LockPath, entry.LockHash, entry.ExpertMarkdown)]);
         return new DurableMissionPackage(1, DurableMissionPackageValidator.ComputeHash(input), mission, "Durable", "task", [entry]);
+    }
+
+    private static DurableMissionPackage ParallelOutputPackage(int files)
+    {
+        const string mission = "mission Durable(task) = { parallel { Left Right } }";
+        var experts = new[] { "Left", "Right" }.Select((name, index) =>
+        {
+            var other = name == "Left" ? "Right" : "Left";
+            var script = $"import json,os,sys,time; i=json.load(sys.stdin); b=i['task']; " +
+                $"[open(os.path.join(os.environ['FORGE_OUTPUT_DIR'],'result'+str(n)+'.bin'),'wb').write(bytes([{index + 1}])) for n in range({files})]; " +
+                $"open(os.path.join(b,'{name}'),'w').close(); until=time.monotonic()+5\n" +
+                $"while not os.path.exists(os.path.join(b,'{other}')):\n if time.monotonic()>until: raise RuntimeError('Sibling did not execute concurrently')\n time.sleep(0.01)\n" +
+                $"print(json.dumps({{'value':'{name}'}}))";
+            var markdown = $"---\nname: {name}\nkind: exec\ninput: task\noutput: {name.ToLowerInvariant()}\ninputs: [task]\noutputKey: value\ncommand: python3\nargs: " +
+                JsonSerializer.Serialize(new[] { "-c", script }) + "\n---\nProduce binary output.";
+            return new DurableResolvedExpert(name, "inline", $"experts/{name}/expert.md", Hash(markdown), markdown);
+        }).ToArray();
+        var input = new DurableMissionPackageInput(1, "", mission, "Durable", "task", experts.Select(expert =>
+            new DurableResolvedExpertInput(expert.Name, expert.LockSource, expert.LockPath, expert.LockHash, expert.ExpertMarkdown)).ToArray());
+        return new(1, DurableMissionPackageValidator.ComputeHash(input), mission, "Durable", "task", experts);
     }
 
     private static string Hash(string value) => "sha256:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
