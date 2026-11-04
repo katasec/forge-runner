@@ -231,10 +231,10 @@ public sealed class GenericDurableMissionProcessorTests
             new("Researcher", "inline", "experts/Researcher/expert.md", Hash(researcher), researcher)];
         var scriptBytes = Encoding.UTF8.GetBytes(script);
         DurableMissionAsset[] assets = [
-            new("experts/Extract/read.py", "text/x-python", scriptBytes, "sha256:" + ConversationBodies.Sha256Hex(scriptBytes), true),
+            new("experts/Extract/read.py", "text/x-python", scriptBytes, "sha256:" + ConversationBodies.Sha256Hex(scriptBytes)),
             new("experts/Extract/data.bin", "application/octet-stream", [42, 0, 255], "sha256:" + ConversationBodies.Sha256Hex([42, 0, 255]))];
         var input = new DurableMissionPackageInput(1, "", mission, "Durable", "task", experts.Select(expert =>
-            new DurableResolvedExpertInput(expert.Name, expert.LockSource, expert.LockPath, expert.LockHash, expert.ExpertMarkdown)).ToArray(), assets.Select(asset => new DurableMissionAssetInput(asset.Path, asset.ContentType, asset.Bytes, asset.Sha256, asset.Executable)).ToArray());
+            new DurableResolvedExpertInput(expert.Name, expert.LockSource, expert.LockPath, expert.LockHash, expert.ExpertMarkdown)).ToArray(), assets.Select(asset => new DurableMissionAssetInput(asset.Path, asset.ContentType, asset.Bytes, asset.Sha256)).ToArray());
         var package = new DurableMissionPackage(1, DurableMissionPackageValidator.ComputeHash(input), mission, "Durable", "task", experts, assets);
         byte[] bytes = [0, 255, 128];
         var reference = new MissionContentReference(Guid.NewGuid(), bytes.Length, ConversationBodies.Sha256Hex(bytes),
@@ -256,7 +256,7 @@ public sealed class GenericDurableMissionProcessorTests
             scratch = value.GetProperty("work").GetString()!;
             if (!OperatingSystem.IsWindows())
             {
-                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(Path.Combine(scratch, "experts", "Extract", "read.py")));
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(scratch, "experts", "Extract", "read.py")));
                 Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(scratch, "experts", "Extract", "data.bin")));
             }
             Assert.True(value.GetProperty("cwd_matches").GetBoolean());
