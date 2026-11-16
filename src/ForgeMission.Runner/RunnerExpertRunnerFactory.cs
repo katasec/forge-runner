@@ -7,8 +7,8 @@ using Microsoft.Extensions.Logging;
 namespace ForgeMission.Runner;
 
 /// <summary>
-/// The one place this runner builds an LLM-backed <see cref="IExpertRunner"/>, shared by the HTTP
-/// <c>/run</c> entry point and the durable queue entry point. Every provider call is
+/// The one place this runner builds an LLM-backed <see cref="IExpertRunner"/>, used by the durable
+/// queue entry point, the only path that runs missions. Every provider call is
 /// OpenTelemetry-instrumented and usage-tracked into the caller's per-run
 /// <see cref="UsageAccumulator"/>, so token counts never bleed across concurrent runs, and has its
 /// shape (roles and counts, never content) logged by <see cref="ModelRequestShapeLogger"/>.

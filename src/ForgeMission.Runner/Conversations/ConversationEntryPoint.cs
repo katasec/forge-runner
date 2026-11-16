@@ -8,9 +8,9 @@ namespace ForgeMission.Runner.Conversations;
 /// <summary>
 /// The durable queue entry point: consumes <c>mission-command</c> and publishes
 /// <c>conversation-progress</c> for the Conversation Host (moved from the former Conversation
-/// Worker's composition). It is a second thin entry point beside HTTP <c>/run</c> into the same
-/// engine, and it is registered only when this deployment was given a mission-command listen
-/// credential — the credential's presence is the switch, not a separate setting.
+/// Worker's composition). It is the only entry point that runs missions, and it is registered
+/// only when this deployment was given a mission-command listen credential — the credential's
+/// presence is the switch, not a separate setting.
 /// </summary>
 internal static class ConversationEntryPoint
 {
@@ -101,7 +101,7 @@ internal static class ConversationEntryPoint
         DefaultApiKey = configuration["Runner:DefaultApiKey"],
     };
 
-    // A runtime queue fault must never stop the web host or take down /run: the host logs a
+    // A runtime queue fault must never stop the web host: the host logs a
     // faulted background service and keeps serving. Service Bus processor faults already surface
     // through the consumer's ProcessErrorAsync (logged; the SDK retries); this contains anything
     // that escapes ExecuteAsync itself. Startup configuration errors still fail fast above.

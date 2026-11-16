@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
 # ForgeMission.Runner — stateless, containerised mission runner (Phase 39.1).
 #
-# NOT Native AOT: this is a .NET 10 ASP.NET web host (like ForgeUI). The AOT rule in CLAUDE.md is
+# NOT Native AOT: this is a .NET 10 ASP.NET web host. The AOT rule in CLAUDE.md is
 # for the `forge` CLI (root Dockerfile), NOT this app. Build context = repo root.
 #
 # The same image also runs the durable conversation queue consumer when ConversationServiceBus__*
 # listen/send credentials and Runner__Default* provider settings are injected; without
-# them it is HTTP-only.
+# them it runs no missions (it serves only /health).
 #
 # Runner depends on private Katasec.Forge.Mcl packages, so restore needs this repository's
 # nuget.config and a read:packages token, supplied as a BuildKit secret and never written into an
@@ -40,25 +40,17 @@ RUN --mount=type=secret,id=nuget_token \
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 
-# Trusted built-in missions may use kind:exec experts. The hallucination-guard Verifier
-# (@guard) shells out to python3 (stdlib only — see experts/Verifier/verify.py). Provision a
-# minimal python3 so exec steps run under the trusted runner policy. (Custom missions get the
-# 39.5 restricted policy that denies exec entirely, so this stays a built-in/trusted capability.)
+# Exec steps in missions run Python scripts, so the image provides python3.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends tini python3 tesseract-ocr poppler-utils \
+ && apt-get install -y --no-install-recommends tini python3 \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /app/publish ./
 
-# With MissionRef the runner pulls its selected OCI mission at startup; MissionFile is the legacy
-# explicit-file path. With neither, it resolves the baked-in mission fallback below. Provider keys
-# come from env(...) (MCL_API_KEY / ANTHROPIC_API_KEY / XAI_API_KEY) injected at run time from Key
-# Vault — the image carries no secrets.
-COPY missions/ /app/missions/
-
+# Provider keys come from env(...) (MCL_API_KEY / ANTHROPIC_API_KEY / XAI_API_KEY) injected at run
+# time from Key Vault — the image carries no secrets.
 ENV ASPNETCORE_URLS=http://+:8080 \
     ASPNETCORE_ENVIRONMENT=Production \
-    MissionDir=/app/missions \
     DOTNET_gcServer=0
 
 EXPOSE 8080

@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using Azure.Messaging.ServiceBus;
 using ForgeMission.Runner.Conversations;
 using Microsoft.AspNetCore.Builder;
@@ -15,7 +14,7 @@ namespace ForgeMission.Runner.Tests;
 
 /// <summary>
 /// The durable queue entry point is enabled only by a mission-command listen credential, fails
-/// startup on incomplete configuration, and — once running — can never stop the web host: /run
+/// startup on incomplete configuration, and — once running — can never stop the web host: /health
 /// keeps answering after a fault escapes the queue consumer.
 /// </summary>
 public sealed class ConversationEntryPointTests
@@ -95,21 +94,20 @@ public sealed class ConversationEntryPointTests
     }
 
     [Fact]
-    public async Task Runner_without_service_bus_settings_serves_run()
+    public async Task Runner_without_service_bus_settings_serves_health()
     {
-        await using var factory = new RunnerFactory(new() { ["MissionFile"] = MissingMission() }, replaceClient: null);
+        await using var factory = new RunnerFactory(new(), replaceClient: null);
         using var client = factory.CreateClient();
 
         Assert.Empty(factory.Services.GetServices<IHostedService>().OfType<AzureServiceBusMissionCommandConsumer>());
-        await AssertRunAnswersAsync(client);
+        await AssertHealthAnswersAsync(client);
     }
 
     [Fact]
-    public async Task Queue_consumer_fault_does_not_stop_the_host_or_run()
+    public async Task Queue_consumer_fault_does_not_stop_the_host_or_health()
     {
         var throwingClient = new ThrowingServiceBusClient();
         var settings = EnabledSettings();
-        settings["MissionFile"] = MissingMission();
         await using var factory = new RunnerFactory(settings, throwingClient);
         using var client = factory.CreateClient();
 
@@ -121,16 +119,11 @@ public sealed class ConversationEntryPointTests
         Assert.False(lifetime.ApplicationStopping.IsCancellationRequested);
         // The fault alert matches this exact error-level text (forge-infra 500-app alerts.bicep).
         Assert.Contains(factory.Logs.Errors, message => message == AzureServiceBusMissionCommandConsumer.FaultMessage);
-        await AssertRunAnswersAsync(client);
+        await AssertHealthAnswersAsync(client);
     }
 
-    private static async Task AssertRunAnswersAsync(HttpClient client)
-    {
+    private static async Task AssertHealthAnswersAsync(HttpClient client) =>
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health")).StatusCode);
-        // No missions are loaded in these hosts, so a live /run answers 404 for the unknown label.
-        var run = await client.PostAsJsonAsync("/run", new { missionLabel = "NotLoaded", goal = "hello" });
-        Assert.Equal(HttpStatusCode.NotFound, run.StatusCode);
-    }
 
     private static Dictionary<string, string?> EnabledSettings() => new()
     {
@@ -144,10 +137,6 @@ public sealed class ConversationEntryPointTests
         ["Runner:Profiles:anthropic:ApiKey"] = "test-only",
         ["ConversationHostBaseUrl"] = "http://conversation-host.internal",
     };
-
-    // A missing MissionFile makes the registry load zero missions — no OCI pull, no provider key.
-    private static string MissingMission()
-        => Path.Combine(Path.GetTempPath(), $"forge-runner-no-mission-{Guid.NewGuid():N}", "mission.mcl");
 
     private static WebApplicationBuilder Builder(Dictionary<string, string?> settings)
     {

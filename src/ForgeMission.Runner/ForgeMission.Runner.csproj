@@ -4,27 +4,14 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <IsPackable>true</IsPackable>
-    <PackageId>Katasec.Forge.Runner</PackageId>
+    <IsPackable>false</IsPackable>
     <Version>0.1.0</Version>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Description>Stateless HTTP mission-execution host for Forge.</Description>
-    <PackageTags>forge;mission;runner;execution</PackageTags>
-    <RepositoryUrl>https://github.com/katasec/forge-runner</RepositoryUrl>
-    <RepositoryType>git</RepositoryType>
     <!-- NOT Native AOT: this is an ASP.NET web host, not the `forge` CLI. -->
     <PublishAot>false</PublishAot>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\ForgeMission.Runner.Contracts\ForgeMission.Runner.Contracts.csproj" />
-    <PackageReference Include="Katasec.Forge.Mcl.Serve" Version="0.1.0" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <None Update="README.md" Pack="true" PackagePath="" />
-    <EmbeddedResource Include="BuiltinMissionReferences\vanilla.oci-ref"
-                      LogicalName="ForgeMission.Runner.BuiltinMissionReferences.vanilla.oci-ref" />
   </ItemGroup>
 
   <ItemGroup>
@@ -33,12 +20,10 @@
 
   <ItemGroup>
     <PackageReference Include="Katasec.Forge.Mcl.Core" Version="0.1.9" />
-    <PackageReference Include="Katasec.Forge.Mcl.MissionRegistry" Version="0.1.2" />
-    <PackageReference Include="Katasec.Forge.Mcl.Scout" Version="0.1.0" />
     <PackageReference Include="Katasec.Forge.Mcl.ChatClients" Version="0.2.0" />
     <!-- Durable conversation entry point (moved from the former Conversation Worker): the shared
          conversation contract plus the Service Bus SDK and DefaultAzureCredential. -->
-    <PackageReference Include="Katasec.Forge.Conversations.Contracts" Version="0.14.0" />
+    <PackageReference Include="Katasec.Forge.Conversations.Contracts" Version="0.16.0" />
     <PackageReference Include="Azure.Identity" Version="1.21.0" />
     <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.20.2" />
     <PackageReference Include="OpenTelemetry.Exporter.Console" Version="1.16.0" />

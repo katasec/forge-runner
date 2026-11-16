@@ -156,7 +156,7 @@ public sealed class ConversationHostBodyReaderTests
     public async Task A_start_whose_body_read_fails_is_abandoned_with_nothing_saved_published_or_settled()
     {
         var bus = new FakeConversationBus();
-        var settlements = new MissionRunHandlerTests.RecordingPublisher();
+        var settlements = new RecordingPublisher();
         var reader = HostBodyRouteHandler.Reader(new HostBodyRouteHandler(_ => null));
         var consumer = DurableSettlementTests.Consumer(bus, reader, settlements, (_, _) => new ThrowingExpertRunner());
         var start = bus.Start(GenericDurableMissionProcessorTests.Launch(GenericDurableMissionProcessorTests.Package()), member: Guid.NewGuid());
@@ -173,7 +173,7 @@ public sealed class ConversationHostBodyReaderTests
     public async Task A_resume_whose_body_read_fails_is_abandoned_and_leaves_the_waiting_session_untouched()
     {
         var bus = new FakeConversationBus();
-        var settlements = new MissionRunHandlerTests.RecordingPublisher();
+        var settlements = new RecordingPublisher();
         var start = bus.Start(GenericDurableMissionProcessorTests.Launch(GenericDurableMissionProcessorTests.Package(agent: true),
             MissionHandsProfile.ProjectWorkspace), member: Guid.NewGuid());
         WorkerSessionState? session = null;
