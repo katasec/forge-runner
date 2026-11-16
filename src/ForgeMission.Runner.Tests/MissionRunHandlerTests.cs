@@ -188,30 +188,6 @@ public sealed class MissionRunHandlerTests : IDisposable
         Assert.False(string.IsNullOrWhiteSpace(settlement.RunId));
     }
 
-    [Fact]
-    public async Task Door_call_settles_to_the_member_forge_api_put_in_the_header()
-    {
-        var publisher = new RecordingPublisher();
-        var member = Guid.NewGuid();
-        var http = new Microsoft.AspNetCore.Http.DefaultHttpContext();
-        http.Request.Headers[MemberIdHeader.Name] = member.ToString();
-        var door = new MissionDoorClient(
-            await CreateRegistryAsync(),
-            fullConversation: false,
-            new Microsoft.AspNetCore.Http.HttpContextAccessor { HttpContext = http },
-            new RunSettlementReporter(publisher, NullLogger<RunSettlementReporter>.Instance),
-            NullLogger.Instance);
-
-        // The settlement is sent whether the mission answers or fails: tokens may already be spent.
-        await Record.ExceptionAsync(() => door.GetResponseAsync(
-            [new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.User, "hello")]));
-
-        var settlement = Assert.Single(publisher.Sent);
-        Assert.Equal(member, settlement.MemberId);
-        Assert.Equal("Task", settlement.MissionRef);
-        Assert.Equal("0", settlement.Segment);
-    }
-
     private static MissionRunHandler NewHandler(
         RunnerRegistry registry, ScriptedExpertRunner runner, RecordingPublisher? publisher = null) => new(
         registry,

@@ -18,7 +18,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ForgeMission.Runner.Contracts\ForgeMission.Runner.Contracts.csproj" />
-    <PackageReference Include="Katasec.Forge.Mcl.Serve" Version="0.1.0" />
   </ItemGroup>
 
   <ItemGroup>
