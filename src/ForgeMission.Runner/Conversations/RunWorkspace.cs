@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using ForgeMission.Conversations.Contracts;
 using ForgeMission.Core.Runtime;
-using ForgeMission.Runner.Contracts;
 using ForgeMission.Runner.Conversations;
 
 namespace ForgeMission.Runner;
@@ -50,46 +49,6 @@ internal sealed class RunWorkspace : IDisposable
             return workspace;
         }
         catch { workspace.Dispose(); throw; }
-    }
-
-    public static async Task<RunWorkspace> CreateAsync(
-        IReadOnlyList<RunArtifact>? inputArtifacts,
-        IRunnerArtifactStore artifacts,
-        CancellationToken ct)
-    {
-        var root = Path.Combine(Path.GetTempPath(), "forge-run", Guid.NewGuid().ToString("N"));
-        var inputDir = Path.Combine(root, "inputs");
-        var outputDir = Path.Combine(root, "outputs");
-        Directory.CreateDirectory(inputDir);
-        Directory.CreateDirectory(outputDir);
-
-        var vars = BaseVars(root, inputDir, outputDir);
-        if (inputArtifacts is { Count: > 0 })
-            await StageInputsAsync(inputArtifacts, artifacts, inputDir, vars, ct);
-
-        return new RunWorkspace(root, vars);
-    }
-
-    public async Task<IReadOnlyList<RunArtifact>> CollectOutputsAsync(
-        IRunnerArtifactStore artifacts,
-        CancellationToken ct)
-    {
-        var outputDir = ContextVars["output_dir"];
-        var outputs = new List<RunArtifact>();
-        foreach (var file in Directory.EnumerateFiles(outputDir, "*", SearchOption.TopDirectoryOnly))
-        {
-            await using var stream = File.OpenRead(file);
-            outputs.Add(await artifacts.SaveAsync(
-                new RunArtifactWriteRequest(
-                    Name: Path.GetFileName(file),
-                    ContentType: ContentTypeFor(file),
-                    Sha256: "",
-                    Role: "output",
-                    DeclaredSize: stream.Length),
-                stream,
-                ct));
-        }
-        return outputs;
     }
 
     public async Task<IReadOnlyList<(ConversationArtifactReference Artifact, byte[] Bytes)>> CollectStepOutputsAsync(
@@ -172,42 +131,6 @@ internal sealed class RunWorkspace : IDisposable
             await File.WriteAllBytesAsync(path, asset.Bytes, ct);
             if (!OperatingSystem.IsWindows())
                 File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
-    }
-
-    private static Dictionary<string, string> BaseVars(string root, string inputDir, string outputDir) => new(StringComparer.Ordinal)
-    {
-        ["work_dir"] = root,
-        ["input_dir"] = inputDir,
-        ["output_dir"] = outputDir,
-        ["FORGE_WORK_DIR"] = root,
-        ["FORGE_INPUT_DIR"] = inputDir,
-        ["FORGE_OUTPUT_DIR"] = outputDir,
-    };
-
-    private static async Task StageInputsAsync(
-        IReadOnlyList<RunArtifact> inputArtifacts,
-        IRunnerArtifactStore artifacts,
-        string inputDir,
-        Dictionary<string, string> vars,
-        CancellationToken ct)
-    {
-        for (var i = 0; i < inputArtifacts.Count; i++)
-        {
-            var artifact = inputArtifacts[i];
-            await using var read = await artifacts.OpenAsync(artifact.Id, ct)
-                ?? throw new InvalidOperationException($"Input artifact '{artifact.Id}' was not found in runner scratch.");
-
-            var path = Path.Combine(inputDir, Path.GetFileName(artifact.Name));
-            await using var file = File.Create(path);
-            await read.Content.CopyToAsync(file, ct);
-
-            vars[$"input_artifact_{i}"] = path;
-            if (i == 0)
-            {
-                vars["source_file"] = path;
-                vars["FORGE_SOURCE_FILE"] = path;
-            }
         }
     }
 
