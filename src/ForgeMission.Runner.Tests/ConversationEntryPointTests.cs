@@ -96,7 +96,7 @@ public sealed class ConversationEntryPointTests
     [Fact]
     public async Task Runner_without_service_bus_settings_serves_health()
     {
-        await using var factory = new RunnerFactory(new() { ["MissionFile"] = MissingMission() }, replaceClient: null);
+        await using var factory = new RunnerFactory(new(), replaceClient: null);
         using var client = factory.CreateClient();
 
         Assert.Empty(factory.Services.GetServices<IHostedService>().OfType<AzureServiceBusMissionCommandConsumer>());
@@ -108,7 +108,6 @@ public sealed class ConversationEntryPointTests
     {
         var throwingClient = new ThrowingServiceBusClient();
         var settings = EnabledSettings();
-        settings["MissionFile"] = MissingMission();
         await using var factory = new RunnerFactory(settings, throwingClient);
         using var client = factory.CreateClient();
 
@@ -138,10 +137,6 @@ public sealed class ConversationEntryPointTests
         ["Runner:Profiles:anthropic:ApiKey"] = "test-only",
         ["ConversationHostBaseUrl"] = "http://conversation-host.internal",
     };
-
-    // A missing MissionFile makes the registry load zero missions — no OCI pull, no provider key.
-    private static string MissingMission()
-        => Path.Combine(Path.GetTempPath(), $"forge-runner-no-mission-{Guid.NewGuid():N}", "mission.mcl");
 
     private static WebApplicationBuilder Builder(Dictionary<string, string?> settings)
     {

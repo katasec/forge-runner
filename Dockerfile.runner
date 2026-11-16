@@ -50,15 +50,10 @@ RUN apt-get update \
 
 COPY --from=build /app/publish ./
 
-# With MissionRef the runner pulls its selected OCI mission at startup; MissionFile is the legacy
-# explicit-file path. With neither, it resolves the baked-in mission fallback below. Provider keys
-# come from env(...) (MCL_API_KEY / ANTHROPIC_API_KEY / XAI_API_KEY) injected at run time from Key
-# Vault — the image carries no secrets.
-COPY missions/ /app/missions/
-
+# Provider keys come from env(...) (MCL_API_KEY / ANTHROPIC_API_KEY / XAI_API_KEY) injected at run
+# time from Key Vault — the image carries no secrets.
 ENV ASPNETCORE_URLS=http://+:8080 \
     ASPNETCORE_ENVIRONMENT=Production \
-    MissionDir=/app/missions \
     DOTNET_gcServer=0
 
 EXPOSE 8080
