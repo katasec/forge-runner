@@ -22,7 +22,7 @@ public sealed class DurableSettlementTests
     public async Task A_paused_then_resumed_turn_settles_each_segment_to_the_commands_member()
     {
         var member = Guid.NewGuid();
-        var settlements = new MissionRunHandlerTests.RecordingPublisher();
+        var settlements = new RecordingPublisher();
         var (start, resume) = await RunPausedThenResumedTurnAsync(member, settlements);
 
         Assert.Equal(2, settlements.Sent.Count);
@@ -39,7 +39,7 @@ public sealed class DurableSettlementTests
     [Fact]
     public async Task A_package_using_anthropic_settles_at_the_anthropic_profile_model()
     {
-        var settlements = new MissionRunHandlerTests.RecordingPublisher();
+        var settlements = new RecordingPublisher();
         var bus = new FakeConversationBus();
         await using var client = new ServiceBusClient("Endpoint=sb://unused.servicebus.windows.net/;SharedAccessKeyName=unused;SharedAccessKey=dW51c2Vk");
         var consumer = new AzureServiceBusMissionCommandConsumer(
@@ -56,6 +56,24 @@ public sealed class DurableSettlementTests
         Assert.Equal("claude-haiku-4-5-20251001", Assert.Single(settlements.Sent).Usage.Model);
     }
 
+    [Fact]
+    public async Task A_failed_settlement_send_is_logged_and_the_command_still_completes()
+    {
+        var settlements = new RecordingPublisher { Fail = true };
+        var bus = new FakeConversationBus();
+        var consumer = Consumer(bus, Reader(bus), settlements, (_, _) => new FakeExpertRunner((_, _) => new StepEnvelope("hi")));
+        var start = bus.Start(GenericDurableMissionProcessorTests.Launch(GenericDurableMissionProcessorTests.Package()),
+            member: Guid.NewGuid());
+
+        WorkerSessionState? session = null;
+        var disposition = await ProcessAsync(consumer, start, () => session, s => session = s);
+
+        Assert.Equal(CommandDisposition.Complete, disposition);
+        Assert.Equal(1, settlements.Attempts);
+        Assert.Empty(settlements.Sent);
+        Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
+    }
+
     private static readonly IReadOnlyDictionary<string, ProviderProfile> Profiles = new Dictionary<string, ProviderProfile>(StringComparer.Ordinal)
     {
         ["default"] = new() { Provider = "openai", Model = "test-model" },
@@ -65,7 +83,7 @@ public sealed class DurableSettlementTests
     [Fact]
     public async Task A_command_without_a_member_is_abandoned_unsettled_because_its_bodies_cannot_be_read()
     {
-        var settlements = new MissionRunHandlerTests.RecordingPublisher();
+        var settlements = new RecordingPublisher();
         var bus = new FakeConversationBus();
         var consumer = Consumer(bus, Reader(bus), settlements, (_, _) => new ThrowingExpertRunner());
         var start = bus.Start(GenericDurableMissionProcessorTests.Launch(GenericDurableMissionProcessorTests.Package()), member: null);
@@ -80,7 +98,7 @@ public sealed class DurableSettlementTests
     /// <summary>Drives a start that pauses for a hands tool and its resume through the consumer's
     /// SDK-independent core, carrying session state between them as the session queue would.</summary>
     private static async Task<(ConversationCommand Start, ConversationCommand Resume)> RunPausedThenResumedTurnAsync(
-        Guid? member, MissionRunHandlerTests.RecordingPublisher settlements)
+        Guid? member, RecordingPublisher settlements)
     {
         var calls = 0;
         var runner = new FakeExpertRunner((_, context) =>
@@ -111,7 +129,7 @@ public sealed class DurableSettlementTests
     }
 
     internal static AzureServiceBusMissionCommandConsumer Consumer(FakeConversationBus bus, ConversationHostBodyReader reader,
-        MissionRunHandlerTests.RecordingPublisher settlements, Func<ProviderProfile, UsageAccumulator, IExpertRunner> buildRunner) =>
+        RecordingPublisher settlements, Func<ProviderProfile, UsageAccumulator, IExpertRunner> buildRunner) =>
         new(new ServiceBusClient("Endpoint=sb://unused.servicebus.windows.net/;SharedAccessKeyName=unused;SharedAccessKey=dW51c2Vk"),
             new ConversationServiceBusOptions(), Profiles, buildRunner, bus, reader,
             new RunSettlementReporter(settlements, NullLogger<RunSettlementReporter>.Instance),

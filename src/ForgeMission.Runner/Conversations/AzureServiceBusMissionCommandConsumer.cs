@@ -64,7 +64,7 @@ public sealed class AzureServiceBusMissionCommandConsumer(
         catch (Exception ex)
         {
             // The runner's fault alert (forge-infra 500-app alerts.bicep) matches this exact text; it
-            // is the only signal, because /health stays OK by design while /run is unaffected.
+            // is the only signal, because /health stays OK by design.
             logger.LogError(ex, FaultMessage);
         }
         finally
@@ -155,7 +155,7 @@ public sealed class AzureServiceBusMissionCommandConsumer(
         var session = await loadSessionAsync(ct);
 
         // One usage-tracked runner per profile per command = one run segment, so token counts never
-        // bleed across commands (same factory as HTTP /run).
+        // bleed across commands.
         var usage = new UsageAccumulator();
         var runners = profiles.ToDictionary(profile => profile.Key, profile => buildRunner(profile.Value, usage), StringComparer.Ordinal);
         var processor = new MissionCommandProcessor(runners, logger: logger);

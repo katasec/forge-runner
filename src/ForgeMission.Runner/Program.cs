@@ -1,4 +1,3 @@
-using System.Text.Json;
 using ForgeMission.Runner;
 using ForgeMission.Runner.Contracts;
 using ForgeMission.Runner.Conversations;
@@ -13,20 +12,20 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.TypeInfoResolverChain.Insert(0, RunContractsContext.Default));
 
-// OpenTelemetry tracing. Captures, per run: the mission-level span (mission ref, provider, model),
-// the gen_ai.* span from the instrumented IChatClient (model + token usage), and the OUTBOUND HTTP
-// span whose `server.address` is the actual provider endpoint (api.openai.com vs api.x.ai) — the
-// ground truth for diagnosing a mis-routed @-agent. Credential safety: HTTP instrumentation does NOT
-// record request headers (so no Authorization / x-api-key), and the chat-client instrumentation
-// leaves EnableSensitiveData off (see MissionRunHandler), so prompts/answers/keys never enter a span.
+// OpenTelemetry tracing. Captures, per run: the gen_ai.* span from the instrumented IChatClient
+// (model + token usage), and the OUTBOUND HTTP span whose `server.address` is the actual provider
+// endpoint (api.openai.com vs api.x.ai) — the ground truth for diagnosing a mis-routed @-agent.
+// Credential safety: HTTP instrumentation does NOT record request headers (so no Authorization /
+// x-api-key), and the chat-client instrumentation leaves EnableSensitiveData off (see
+// RunnerExpertRunnerFactory), so prompts/answers/keys never enter a span.
 // Console exporter is always on for local visibility; the OTLP exporter self-configures from
 // OTEL_EXPORTER_OTLP_ENDPOINT when set (prod), and is a no-op otherwise.
 builder.Services.AddOpenTelemetry()
     .ConfigureResource(r => r.AddService("forge-runner"))
     .WithTracing(t =>
     {
-        t.AddSource(RunnerTelemetry.SourceName)   // mission spans + gen_ai.* (same sourceName)
-         .AddAspNetCoreInstrumentation()          // inbound /run
+        t.AddSource(RunnerTelemetry.SourceName)   // gen_ai.* spans
+         .AddAspNetCoreInstrumentation()          // inbound HTTP requests
          .AddHttpClientInstrumentation()          // outbound provider call → server.address
          .AddConsoleExporter();
         if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
@@ -47,13 +46,12 @@ Console.Error.WriteLine(registry.All.Count == 0
     : $"Runner: loaded {registry.All.Count} mission(s): {string.Join(", ", registry.All.Select(m => m.Label))}.");
 
 builder.Services.AddSingleton(registry);
-builder.Services.AddSingleton<MissionRunHandler>();
 
-// Every run segment on every entry point is settled through the financial queue (Phase 52.1).
+// Every run segment is settled through the financial queue (Phase 52.1).
 SettlementEntryPoint.Add(builder);
 
-// Second entry point into the same engine: the durable conversation queue consumer. Registered
-// only when a mission-command listen credential is configured; otherwise the runner is HTTP-only.
+// The durable conversation queue consumer, the only entry point that runs missions. Registered
+// only when a mission-command listen credential is configured; otherwise no queue consumer runs.
 ConversationEntryPoint.AddIfConfigured(builder);
 builder.Services.AddSingleton<IRunnerArtifactStore, RunnerArtifactStore>();
 
@@ -110,40 +108,6 @@ app.MapDelete("/artifacts/{id}", async (string id, HttpContext ctx, IRunnerArtif
 {
     await artifacts.DeleteAsync(id, ctx.RequestAborted);
     return Results.NoContent();
-});
-
-// The one hot path: run a mission, return result + trace + cost signals.
-app.MapPost("/run", async (RunRequest request, MissionRunHandler handler, CancellationToken ct) =>
-{
-    try
-    {
-        var response = await handler.RunAsync(request, ct);
-        return response is null
-            ? Results.NotFound(new { error = $"Unknown mission '{request.MissionLabel}'." })
-            : Results.Ok(response);
-    }
-    catch (ArgumentException ex) // e.g. an unknown run policy — a malformed caller request
-    {
-        return Results.BadRequest(new { error = ex.Message });
-    }
-});
-
-// The interactive hot path (41.7): stream progress → result as NDJSON so the room shows live
-// progress and continuous bytes defeat idle timeouts. Each line is one RunStreamEvent, flushed
-// immediately. HTTP 200 is committed up front; a run-level failure arrives as a terminal `error`
-// event rather than a status code (the stream has already begun).
-app.MapPost("/run/stream", async (RunRequest request, MissionRunHandler handler, HttpContext ctx) =>
-{
-    ctx.Response.ContentType = "application/x-ndjson";
-    var newline = "\n"u8.ToArray();
-
-    await foreach (var evt in handler.RunStreamAsync(request, ctx.RequestAborted))
-    {
-        var json = JsonSerializer.SerializeToUtf8Bytes(evt, RunContractsContext.Default.RunStreamEvent);
-        await ctx.Response.Body.WriteAsync(json, ctx.RequestAborted);
-        await ctx.Response.Body.WriteAsync(newline, ctx.RequestAborted);
-        await ctx.Response.Body.FlushAsync(ctx.RequestAborted);   // push each event as it happens
-    }
 });
 
 app.Run();
