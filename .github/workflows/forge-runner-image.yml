@@ -13,7 +13,7 @@ name: forge-runner image
 #   * The image carries no runtime secrets — MCL_API_KEY etc. are injected at run time from Key
 #     Vault by the Container App.
 #
-# Wiring (live since 2026-10-01): forge-infra 150-ci federates the CI managed identity to this
+# Wiring (live since 2026-10-01): forge-infra (dev/terraform/ci.tf) federates the CI managed identity to this
 # repository's forge-ui-image environment (credential gh-runner-image, katasec/forge-infra#36).
 # Repo variables ACR_LOGIN_SERVER, ACR_NAME, AZURE_CI_CLIENT_ID, AZURE_SUBSCRIPTION_ID and
 # AZURE_TENANT_ID supply the targets; package restore works with GITHUB_TOKEN. The ACR push is
