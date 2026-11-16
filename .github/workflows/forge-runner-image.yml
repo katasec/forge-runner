@@ -1,8 +1,7 @@
 name: forge-runner image
 
-# Build + publish the ForgeMission.Runner (stateless mission runner, Phase 39.1; the converged
-# /v1 image since 42.4) container image to ACR (cloud deploys) AND public ghcr.io/katasec
-# (`forge claude --container` pulls it anonymously — the local≡cloud artifact).
+# Build + publish the ForgeMission.Runner (stateless mission runner, Phase 39.1) container image
+# to ACR (cloud deploys).
 # Same ACR, CI managed identity, and security posture as the forge-rooms forge-ui-image.yml and
 # forge-platform image workflows; this repository has its own federated credential (see Wiring).
 #
@@ -17,8 +16,8 @@ name: forge-runner image
 # Wiring (live since 2026-10-01): forge-infra 150-ci federates the CI managed identity to this
 # repository's forge-ui-image environment (credential gh-runner-image, katasec/forge-infra#36).
 # Repo variables ACR_LOGIN_SERVER, ACR_NAME, AZURE_CI_CLIENT_ID, AZURE_SUBSCRIPTION_ID and
-# AZURE_TENANT_ID supply the targets; the public ghcr.io/katasec/forge-runner package grants this
-# repo Write; package restore works with GITHUB_TOKEN. Both ACR and ghcr pushes are verified.
+# AZURE_TENANT_ID supply the targets; package restore works with GITHUB_TOKEN. The ACR push is
+# verified.
 
 on:
   pull_request:
@@ -96,7 +95,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-      packages: write
+      packages: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -126,13 +125,6 @@ jobs:
       - name: ACR login (managed identity — no registry password)
         run: az acr login --name "${{ vars.ACR_NAME }}"
 
-      - name: ghcr login (GITHUB_TOKEN — packages:write)
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - uses: docker/setup-qemu-action@v3   # arm64 leg of the multi-arch build
 
       - uses: docker/setup-buildx-action@v3
@@ -144,7 +136,7 @@ jobs:
           context: .
           file: Dockerfile.runner
           push: true
-          # Multi-arch: ACA runs amd64; `forge claude --container` on Apple Silicon pulls arm64.
+          # Multi-arch: the image is built for both architectures, verified by the matrix above.
           platforms: linux/amd64,linux/arm64
           # read:packages token for the private feed, mounted as a BuildKit secret (never in a
           # layer). Prefer GITHUB_TOKEN; set a NUGET_AUTH_TOKEN repo secret to override.
@@ -159,8 +151,6 @@ jobs:
             ${{ vars.ACR_LOGIN_SERVER }}/forge-runner:${{ steps.ver.outputs.version }}
             ${{ vars.ACR_LOGIN_SERVER }}/forge-runner:sha-${{ github.sha }}
             ${{ vars.ACR_LOGIN_SERVER }}/forge-runner:dev-latest
-            ghcr.io/katasec/forge-runner:${{ steps.ver.outputs.version }}
-            ghcr.io/katasec/forge-runner:latest
 
       - name: Record immutable published image identities
         env:
@@ -172,9 +162,7 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" > artifacts/image-publication/source.txt
           printf '%s\n' "$IMAGE_DIGEST" > artifacts/image-publication/build-digest.txt
           docker buildx imagetools inspect "$ACR_SERVER/forge-runner:$IMAGE_VERSION" --raw > artifacts/image-publication/acr-index.json
-          docker buildx imagetools inspect "ghcr.io/katasec/forge-runner:$IMAGE_VERSION" --raw > artifacts/image-publication/ghcr-index.json
           docker buildx imagetools inspect "$ACR_SERVER/forge-runner:$IMAGE_VERSION" > artifacts/image-publication/acr-platform-digests.txt
-          docker buildx imagetools inspect "ghcr.io/katasec/forge-runner:$IMAGE_VERSION" > artifacts/image-publication/ghcr-platform-digests.txt
 
       - name: Preserve publication evidence
         if: always()
