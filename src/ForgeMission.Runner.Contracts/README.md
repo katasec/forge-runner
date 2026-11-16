@@ -1,59 +1,57 @@
 ---
 type: software-component
 title: Runner Contracts
-description: Transport-neutral request, result, progress, artifact, and usage shapes for mission-run execution.
+description: The settlement fact the Runner sends to Billing's financial queue, with its usage shape and JSON context.
 resource: src/ForgeMission.Runner.Contracts
-tags: [contracts, runner, transport]
+tags: [contracts, runner, settlement]
 ---
 
 # Runner Contracts
 
 ## Purpose
 
-Keep callers and the Runner aligned on a typed execution wire without giving the Runner ownership of caller state.
+Keep the Runner and Billing aligned on one typed settlement message (package `Katasec.Forge.Runner.Contracts` 0.4.0).
 
 ## Why this exists
 
-Mission compute should remain replaceable and stateless while the caller keeps identity, room context, broadcast, and accounting decisions.
+The Runner reports what each run segment used; Billing decides the price and debits the member. A shared, versioned shape lets each side change on its own without misreading the other.
 
 ## Owns
 
-- `RunRequest`, `RunResponse`, progress, artifact, mission-info, and usage DTOs.
-- `RunSettlement`, the fact the Runner sends to Billing after every run segment (Phase 52.1).
-- The source-generated JSON context for this wire.
+- `RunSettlement`, the fact the Runner sends to Billing's `private-run-settlement` queue after every run segment (Phase 52.1), and its `IdempotencyToken` (`{RunId}:{Segment}`).
+- `RunUsage`, the usage signals a settlement carries: input tokens, output tokens, compute seconds and the provider model.
+- `RunContractsContext`, the source-generated JSON context for `RunSettlement`.
 
 ## Does not own
 
-- HTTP routes, mission loading/execution, artifact bytes, identity, billing decisions, or Room persistence.
-- Desktop/Bob policy, capability execution, or durable Conversation messages.
+- Mission execution, HTTP routes, identity, pricing, debits or ledger state.
+- Durable conversation messages (`Katasec.Forge.Conversations.Contracts` owns them).
 
 ## Change admission
 
 A change belongs here only if it advances this component’s reason for existence.
 
-For execution behavior or caller-side identity/accounting, compose with the Runner or its orchestrator instead.
+For execution behavior or pricing decisions, compose with the Runner or Billing instead.
 
 ## Use these pieces
 
-- [Run wire types and JSON context](RunContracts.cs)
+- [Settlement types and JSON context](RunContracts.cs)
 - Contract coverage: [serialization tests](../ForgeMission.Runner.Tests/RunContractsSerializationTests.cs)
 
 ## Communicates with
 
 ```mermaid
 flowchart LR
-  Caller[ForgeUI / platform caller] -->|RunRequest| Runner[Mission Runner]
-  Runner -->|RunResponse + RunUsage| Caller
-  Contracts[Runner Contracts] -.defines shared DTOs used by.-> Caller
-  Contracts -.defines shared DTOs used by.-> Runner
+  Runner[Mission Runner] -->|RunSettlement on private-run-settlement| Billing[forge-platform Billing]
+  Contracts[Runner Contracts] -.defines the shared shape used by.-> Runner
+  Contracts -.defines the shared shape used by.-> Billing
 ```
 
 ## Important flows and constraints
 
-- Streaming emits zero or more progress/heartbeat events and exactly one terminal result or error.
-- Artifact metadata travels here; bytes use the Runner’s dedicated upload/download projection.
-- `RunUsage` is a priced signal, not a ledger mutation.
-- A run is a stateless one-shot: no conversation history, tool declarations, or tool pause. Tool loops exist only on the durable conversation path, whose continuation stays server-side.
+- `RunUsage` is a signal for Billing to price, not a ledger change.
+- The Runner sends one settlement per durable command, so `Segment` is the command id. A paused-then-resumed turn settles once per command under the same `RunId`.
+- Billing debits once per `IdempotencyToken`, so a resent settlement is not charged twice.
 
 ## Related documentation
 

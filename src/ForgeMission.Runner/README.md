@@ -1,26 +1,27 @@
 ---
 type: software-component
 title: Mission Runner
-description: Stateless mission-execution host — HTTP /run plus the durable conversation queue entry point — with mission registry, streamed progress, and artifacts.
+description: Stateless mission-execution host — the durable conversation queue consumer, with settlement to Billing and telemetry; over HTTP it serves only /health.
 resource: src/ForgeMission.Runner
-tags: [runner, execution, http, missions, service-bus]
+tags: [runner, execution, missions, service-bus]
 ---
 
 # Mission Runner
 
 ## Purpose
 
-Run registered missions and expose their results, transient progress, artifacts, and usage over a narrow execution API.
+Run the mission packages that durable mission commands carry, publish their progress to the Conversation Host, and settle each run segment to Billing.
 
 ## Why this exists
 
-Provider-backed compute and mission loading must be isolated from presentation and account state so callers can orchestrate runs without holding provider credentials.
+Provider-backed compute must be isolated from presentation and account state so callers can orchestrate runs without holding provider credentials.
 
 ## Owns
 
-- `/run`, `/run/stream`, `/missions`, artifact projections, mission registry/loading, and execution mapping.
+- `GET /health`, the only HTTP route.
 - Provider-backed mission execution and observability for this host; one usage-tracked LLM-client
-  factory ([RunnerExpertRunnerFactory](RunnerExpertRunnerFactory.cs)) shared by both entry points.
+  factory ([RunnerExpertRunnerFactory](RunnerExpertRunnerFactory.cs)) used by the durable queue
+  entry point.
 - The durable queue entry point ([Conversations](Conversations/ConversationEntryPoint.cs)):
   `private-mission-command` consumption, Service Bus session recovery state, generic durable package
   execution on deployment-owned provider profiles (`default` from `Runner:Default*` for steps without
@@ -29,16 +30,15 @@ Provider-backed compute and mission loading must be isolated from presentation a
   `private-conversation-progress` publishing, and the version check on a saved continuation (it records
   this build's informational version and the mission package hash at pause; a resume against
   either one changed fails the run explicitly). Enabled only when `ConversationServiceBus` carries a
-  mission-command listen credential; otherwise the runner is HTTP-only.
-- Settlement ([Settlement](Settlement/RunSettlementReporter.cs)): after every run segment on every
-  entry point (`/run`, `/run/stream`, each `/v1` door call, each durable command) it sends a
-  `RunSettlement` `{MemberId, RunId, Segment, MissionRef, Usage}` to the financial
+  mission-command listen credential; otherwise the runner runs no missions and serves only `/health`.
+- Settlement ([Settlement](Settlement/RunSettlementReporter.cs)): after every run segment (each
+  durable command) it sends a `RunSettlement` `{MemberId, RunId, Segment, MissionRef, Usage}` to the financial
   `private-run-settlement` queue. Enabled by `Settlement:FullyQualifiedNamespace` +
   `Settlement:QueueName` (managed identity only); absent, settlement is disabled.
 
 ## Does not own
 
-- Caller identity, Rooms context/membership, platform-key authentication, or pricing/debit/grant policy (Billing prices and debits the settlement).
+- Caller identity, membership, platform-key authentication, or pricing/debit/grant policy (Billing prices and debits the settlement).
 - Durable conversation sequencing, HTTP/SSE, or Conversation Table/Blob state (the Conversation Host owns them), Desktop/Application stores, or Bob’s local capability authorization/execution.
 
 ## Change admission
@@ -49,22 +49,20 @@ For caller-side policy, durable conversation state, or local capability work, co
 
 ## Use these pieces
 
-- [HTTP composition and route entry points](Program.cs)
-- [Execution handler](MissionRunHandler.cs), [mission registry](RunnerRegistry.cs), and [artifact store](RunnerArtifactStore.cs)
+- [Host composition and the `/health` route](Program.cs)
+- [Run workspace](Conversations/RunWorkspace.cs)
 - [Durable command processing](Conversations/MissionCommandProcessor.cs) and [generic executor](Conversations/GenericDurableMissionExecutor.cs)
-- [Shared wire](../ForgeMission.Runner.Contracts/README.md)
-- Boundary coverage: [run handling](../ForgeMission.Runner.Tests/MissionRunHandlerTests.cs), [registry](../ForgeMission.Runner.Tests/RunnerRegistryTests.cs), [queue entry point gating and fault containment](../ForgeMission.Runner.Tests/ConversationEntryPointTests.cs), and [durable command processing](../ForgeMission.Runner.Tests/Conversations/GenericDurableMissionProcessorTests.cs)
+- [Settlement contract](../ForgeMission.Runner.Contracts/README.md)
+- Boundary coverage: [run workspace](../ForgeMission.Runner.Tests/Conversations/RunWorkspaceTests.cs), [queue entry point gating and fault containment](../ForgeMission.Runner.Tests/ConversationEntryPointTests.cs), [durable command processing](../ForgeMission.Runner.Tests/Conversations/GenericDurableMissionProcessorTests.cs), and [settlement](../ForgeMission.Runner.Tests/Conversations/DurableSettlementTests.cs)
 
 ## Communicates with
 
 ```mermaid
 flowchart LR
-  Caller[ForgeUI / ForgeAPI] -->|HTTP RunRequest| Runner
-  Runner -->|RunResponse, NDJSON progress| Caller
-  Runner -->|load/run| Core[Core + ChatClients]
-  Runner -->|artifact bytes| Artifacts[Runner artifact store]
   Host[Conversation Host] -->|mission-command, session ordered| Runner
   Runner -->|conversation-progress, stable event ID| Host
+  Runner -->|GET bodies and contents, member header| Host
+  Runner -->|run package| Core[Core + ChatClients]
   Runner -->|private-run-settlement| Billing[Billing service]
 ```
 
@@ -82,25 +80,22 @@ flowchart LR
   child and reaps orphans. Runner/.NET owns its direct execution children; it does not own
   container-wide reaping. Init startup failure has no bare-dotnet fallback. This is process
   hosting, not a sandbox or a change to the persistent Host / ephemeral Runner boundary.
-- `/run` is a stateless one-shot: no conversation history, no tool declarations, no pause. The Runner holds no datastore.
+- The Runner holds no datastore.
 - Tool loops exist only on the durable path: a root-scoped tool pause becomes a progress fact for the Host, which keeps the saved continuation; the Runner never obtains Desktop/Bob capability providers.
-- The `/v1` wire doors (spec-bound Claude Code / OpenAI wires) keep Core's in-process transcript-replay cache; a miss re-runs enrichment.
-- `/run/stream` keeps long-lived execution observable with heartbeats; it does not create a durable run history.
 - A durable start runs the mission with `ConversationCommand.Goal` (what the user typed) as its root input. When present, `MissionInput` holds only the earlier turns as the Host's `MissionHistory` JSON (Phase 58); the runner reads it with `MissionHistoryJson.Deserialize` into Core's `ChatHistory` and passes it on `PipelineRunOptions.ChatHistory`, so every llm step sends system + earlier turns + its own input ([MissionChatHistory](Conversations/MissionChatHistory.cs)). A first turn (no `MissionInput`) passes an empty `ChatHistory`, so step 1's input is still the Goal rather than Core's "Begin.". A continuation carries the start command's `MissionInput` reference and passes the same history on resume (Core never checkpoints it). A body that is not a non-empty `MissionHistory` fails the turn with a fixed reason before any provider call; there is no fallback to flat text.
-- Every model request is logged by shape only, always on and with no setting ([ModelRequestShapeLogger](ModelRequestShapeLogger.cs), category `ForgeMission.Runner.ModelRequests` on the durable path and the `/v1` doors), e.g. `model request (stream): system + 3 messages [user, assistant, user]`. Roles are `user`, `assistant`, `assistant:tool-call`, `tool`; it never logs message text, tool names, or the model id.
+- Every model request is logged by shape only, always on and with no setting ([ModelRequestShapeLogger](ModelRequestShapeLogger.cs), category `ForgeMission.Runner.ModelRequests` on the durable path), e.g. `model request (stream): system + 3 messages [user, assistant, user]`. Roles are `user`, `assistant`, `assistant:tool-call`, `tool`; it never logs message text, tool names, or the model id.
 - Bodies (Phase 54 Task 8): every text field on the wire is a `ConversationBodyReference`. The runner reads a command's bodies (goal or mission input; continuation and tool result content) from the Host's internal body route `GET /conversations/{id}/bodies/{bodyId}` with `X-Forge-Member-Id` = the command's `MemberId`, before it saves the provider boundary ([ConversationHostBodyReader](Conversations/ConversationHostBodyReader.cs), 30 s per request, size and SHA-256 checked). Any read failure abandons the command for broker redelivery; after the last delivery the dead-letter path records Error + Failed. Base URL: `ConversationHostBaseUrl`, required when the durable entry point is enabled.
 - Each progress body is sent as 1..N raw-byte chunk messages (≤192 KiB, deterministic `MessageId`) in the conversation's progress session before the fact that references it, and before that fact's outbox save. The session-state outbox keeps only the small fact, so a crash between the chunks and the save is an ordinary Interrupted redelivery. A body the runner produces over 4 MiB fails the run with a short fixed reason ([ConversationFacts](Conversations/ConversationFacts.cs)).
 - A durable command is completed only after its progress fact is broker-accepted; redelivery reuses deterministic IDs. A requested local tool is a progress fact for the Host/client flow, never permission to reach a Desktop capability.
 - The mission-command session processor releases an idle session after 2 s (`SessionIdleTimeout`). It takes one conversation at a time, and the SDK default (60 s) held a finished conversation's session while another conversation's turn waited (Phase 53.8).
-- Live reply deltas (Phase 53.8): the durable executor sets Core's `StreamLlmDeltas`, so each tool-free, non-judge llm step streams. `MissionCommandProcessor` batches its `PipelineStepDelta` facts (`ConversationDeltaBatcher`: the first chunk at once, then every 200 ms or 16K characters, the rest before the step's completed fact) and publishes each batch as a `ParticipantDelta` directly (inline `DeltaText`, never a body), with a fresh event ID and no outbox, ordinal, or session save. A failed delta publish is logged and dropped; the step's `ParticipantMessage` stays the durable record. The HTTP `/run` path does not stream deltas.
-- The member to bill arrives only from a trusted internal caller: `RunRequest.MemberId` (ForgeAPI, ForgeUI) or the `X-Forge-Member-Id` header on `/v1`, which ForgeAPI strips from the client request and sets after authentication; a malformed header is a 400. No member means no settlement (logged). A failed settlement send is logged at error and the caller still gets its answer.
-- A durable command is one segment (segment = command id), settled to `ConversationCommand.MemberId`, which the Conversation Host stamps from the conversation's owner. A paused-then-resumed turn therefore settles twice under one run id. A historic command with no member is logged as unsettled.
-- A runtime queue fault never stops the web host: `/run` keeps serving. Incomplete Service Bus or provider-profile configuration (the default or any Core-listed name) fails startup.
+- Live reply deltas (Phase 53.8): the durable executor sets Core's `StreamLlmDeltas`, so each tool-free, non-judge llm step streams. `MissionCommandProcessor` batches its `PipelineStepDelta` facts (`ConversationDeltaBatcher`: the first chunk at once, then every 200 ms or 16K characters, the rest before the step's completed fact) and publishes each batch as a `ParticipantDelta` directly (inline `DeltaText`, never a body), with a fresh event ID and no outbox, ordinal, or session save. A failed delta publish is logged and dropped; the step's `ParticipantMessage` stays the durable record.
+- The member to bill comes only from the durable command's `MemberId`. A command with no member never runs: its bodies cannot be read without one, so it is abandoned on every delivery until Service Bus dead-letters it, and nothing is settled. A failed settlement send is logged at error and the command still completes.
+- A durable command is one segment (segment = command id), settled to `ConversationCommand.MemberId`, which the Conversation Host stamps from the conversation's owner. A paused-then-resumed turn therefore settles twice under one run id.
+- A runtime queue fault never stops the web host: `/health` keeps serving. Incomplete Service Bus or provider-profile configuration (the default or any Core-listed name) fails startup.
+- Completed generic exec steps collect only top-level regular files from Core's per-step output directory, bounded to 32 files/100 MiB per segment. The existing conversation outbox sends raw content chunks before the Artifact fact, then registers the verified relative path in the live Core workspace for later steps. The Host independently enforces cumulative run limits and canonical acceptance. Pause output-manifest transport and fresh-segment rehydration follow separately; this change does not claim them.
 
 ## Related documentation
 
 - [Architecture](https://github.com/katasec/mission-control-language/blob/main/docs/design/architecture.md)
 - [Forge architecture](https://github.com/katasec/mission-control-language/blob/main/docs/design/forge-architecture.md)
 - [Security architecture](https://github.com/katasec/mission-control-language/blob/main/docs/design/security-architecture.md)
-
-- Completed generic exec steps collect only top-level regular files from Core's per-step output directory, bounded to 32 files/100 MiB per segment. The existing conversation outbox sends raw content chunks before the Artifact fact, then registers the verified relative path in the live Core workspace for later steps. The Host independently enforces cumulative run limits and canonical acceptance. Pause output-manifest transport and fresh-segment rehydration follow separately; this change does not claim them.

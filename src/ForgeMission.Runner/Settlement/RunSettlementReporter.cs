@@ -10,8 +10,8 @@ namespace ForgeMission.Runner.Settlement;
 /// </summary>
 public sealed class RunSettlementReporter(IRunSettlementPublisher publisher, ILogger<RunSettlementReporter> logger)
 {
-    /// <summary>Settle one segment. Sent with <see cref="CancellationToken.None"/> so a client
-    /// disconnect after the provider tokens were spent never skips the debit.</summary>
+    /// <summary>Settle one segment. Sent with <see cref="CancellationToken.None"/> so a cancelled
+    /// command after the provider tokens were spent never skips the debit.</summary>
     public async Task SettleAsync(Guid? memberId, string runId, string segment, string missionRef, RunUsage usage)
     {
         if (memberId is not { } member)
