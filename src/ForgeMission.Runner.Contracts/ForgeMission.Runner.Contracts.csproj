@@ -5,15 +5,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PackageId>Katasec.Forge.Runner.Contracts</PackageId>
-    <Version>0.3.0</Version>
+    <Version>0.4.0</Version>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IsPackable>true</IsPackable>
-    <Description>Versioned mission-run request, result, progress, artifact, and usage contracts for Forge.</Description>
+    <Description>Versioned run-settlement and usage contract the Forge runner sends to Billing.</Description>
     <PackageTags>forge;mission;runner;contracts</PackageTags>
     <RepositoryUrl>https://github.com/katasec/forge-runner</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <!-- Not AOT: this classlib is shared by the ForgeUI web host (JIT) and the runner web host
-         (JIT). Both are ASP.NET, not the `forge` CLI, so the AOT rule in CLAUDE.md does not apply.
+    <!-- Not AOT: this classlib is shared by the runner web host (JIT) and forge-platform Billing.
+         Neither is the `forge` CLI, so the AOT rule in CLAUDE.md does not apply.
          STJ source-gen is used anyway for a clean, trim-safe transport contract. -->
   </PropertyGroup>
 
