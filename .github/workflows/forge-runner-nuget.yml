@@ -57,10 +57,9 @@ jobs:
       - name: Test
         run: dotnet test src/ForgeMission.Runner.Tests/ForgeMission.Runner.Tests.csproj -c Release --no-build
 
-      - name: Pack Runner and Contracts
+      - name: Pack Contracts
         run: |
           dotnet pack src/ForgeMission.Runner.Contracts/ForgeMission.Runner.Contracts.csproj -c Release --no-build --output artifacts /p:PackageVersion=${{ steps.version.outputs.value }}
-          dotnet pack src/ForgeMission.Runner/ForgeMission.Runner.csproj -c Release --no-build --output artifacts /p:PackageVersion=${{ steps.version.outputs.value }}
 
       - uses: actions/upload-artifact@v4
         with:

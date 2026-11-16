@@ -4,24 +4,14 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <IsPackable>true</IsPackable>
-    <PackageId>Katasec.Forge.Runner</PackageId>
+    <IsPackable>false</IsPackable>
     <Version>0.1.0</Version>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Description>Stateless HTTP mission-execution host for Forge.</Description>
-    <PackageTags>forge;mission;runner;execution</PackageTags>
-    <RepositoryUrl>https://github.com/katasec/forge-runner</RepositoryUrl>
-    <RepositoryType>git</RepositoryType>
     <!-- NOT Native AOT: this is an ASP.NET web host, not the `forge` CLI. -->
     <PublishAot>false</PublishAot>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\ForgeMission.Runner.Contracts\ForgeMission.Runner.Contracts.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <None Update="README.md" Pack="true" PackagePath="" />
   </ItemGroup>
 
   <ItemGroup>
