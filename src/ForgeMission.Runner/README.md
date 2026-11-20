@@ -71,7 +71,7 @@ flowchart LR
 - Durable named inputs use the canonical Host `contents` query with the command's member header.
   Every start/resume verifies the descriptor, exact byte length and SHA-256 before saving the
   execution boundary, then stages files under fresh scratch `inputs/<name>/content.{png,jpg,pdf,bin}`.
-  Core 0.1.9 receives named strings and relative paths plus its runtime-only workspace/verified-path
+  Core 0.2.0 receives named strings and relative paths plus its runtime-only workspace/verified-path
   registry. Expert markdown is staged beneath `experts/<name>`; declared package assets retain their Core-validated package-relative paths and exact bytes. Unix assets are staged owner read/write with no execute bit; scripts run through their interpreter (Phase 76 decision 5). Each fresh start/resume stages these immutable package files again, and execution keeps expert-relative
   cwd. Pause/resume rematerializes bytes; checkpoints never contain scratch absolute paths.
   Existing body-read failures abandon for broker retry, and the existing workspace owner cleans

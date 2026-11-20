@@ -19,8 +19,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Katasec.Forge.Mcl.Core" Version="0.1.9" />
-    <PackageReference Include="Katasec.Forge.Mcl.ChatClients" Version="0.2.0" />
+    <PackageReference Include="Katasec.Forge.Mcl.Core" Version="0.2.0" />
+    <PackageReference Include="Katasec.Forge.Mcl.ChatClients" Version="0.3.0" />
     <!-- Durable conversation entry point (moved from the former Conversation Worker): the shared
          conversation contract plus the Service Bus SDK and DefaultAzureCredential. -->
     <PackageReference Include="Katasec.Forge.Conversations.Contracts" Version="0.16.0" />
