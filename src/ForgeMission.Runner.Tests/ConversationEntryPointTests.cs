@@ -74,14 +74,35 @@ public sealed class ConversationEntryPointTests
     [InlineData(null)]
     [InlineData("")]
     [InlineData("conversation-host.internal")]
-    [InlineData("ftp://conversation-host.internal")]
-    public void Service_bus_without_a_valid_conversation_host_url_fails_startup(string? url)
+    [InlineData("http://conversation-host.internal")]
+    [InlineData("https://conversation-host.internal/subpath")]
+    [InlineData("https://user@conversation-host.internal")]
+    [InlineData("https://conversation-host.internal/?q=test")]
+    [InlineData("https://conversation-host.internal/#fragment")]
+    public void Durable_runner_requires_an_absolute_https_host_origin(string? url)
     {
         var settings = EnabledSettings();
         settings["ConversationHostBaseUrl"] = url;
 
         var exception = Assert.Throws<InvalidOperationException>(() => ConversationEntryPoint.AddIfConfigured(Builder(settings)));
         Assert.Contains("ConversationHostBaseUrl", exception.Message);
+    }
+
+    [Theory]
+    [InlineData(ConversationEntryPoint.HostAudienceKey, null)]
+    [InlineData(ConversationEntryPoint.HostAudienceKey, "invalid")]
+    [InlineData(ConversationEntryPoint.HostAudienceKey, "00000000-0000-0000-0000-000000000000")]
+    [InlineData(ConversationEntryPoint.HostClientIdKey, null)]
+    [InlineData(ConversationEntryPoint.HostClientIdKey, "invalid")]
+    [InlineData(ConversationEntryPoint.HostClientIdKey, "00000000-0000-0000-0000-000000000000")]
+    public void Durable_runner_requires_valid_workload_identity_guids(string setting, string? value)
+    {
+        var settings = EnabledSettings();
+        settings[setting] = value;
+
+        var exception = Assert.Throws<InvalidOperationException>(() => ConversationEntryPoint.AddIfConfigured(Builder(settings)));
+
+        Assert.Contains(setting, exception.Message);
     }
 
     [Fact]
@@ -135,7 +156,9 @@ public sealed class ConversationEntryPointTests
         ["Runner:Profiles:anthropic:Provider"] = "anthropic",
         ["Runner:Profiles:anthropic:Model"] = "claude-haiku-4-5-20251001",
         ["Runner:Profiles:anthropic:ApiKey"] = "test-only",
-        ["ConversationHostBaseUrl"] = "http://conversation-host.internal",
+        ["ConversationHostBaseUrl"] = "https://conversation-host.internal",
+        [ConversationEntryPoint.HostAudienceKey] = "22222222-2222-4222-8222-222222222222",
+        [ConversationEntryPoint.HostClientIdKey] = "33333333-3333-4333-8333-333333333333",
     };
 
     private static WebApplicationBuilder Builder(Dictionary<string, string?> settings)
