@@ -16,9 +16,11 @@ internal static class ConversationEntryPoint
 {
     private const string SectionName = "ConversationServiceBus";
     private const string HostBaseUrlKey = "ConversationHostBaseUrl";
+    internal const string HostAudienceKey = "ConversationHostAuth:Audience";
+    internal const string HostClientIdKey = "ConversationHostAuth:ClientId";
 
     /// <summary>Returns whether the entry point was registered. Incomplete Service Bus or
-    /// provider-profile configuration fails startup; absent configuration leaves the runner
+    /// provider-profile or Host configuration fails startup; absent Service Bus configuration leaves the runner
     /// HTTP-only.</summary>
     public static bool AddIfConfigured(WebApplicationBuilder builder)
     {
@@ -37,7 +39,7 @@ internal static class ConversationEntryPoint
         builder.Services.AddSingleton(serviceBusOptions);
 
         var profiles = ReadProfiles(builder.Configuration);
-        var bodyReader = new ConversationHostBodyReader(ConversationHostBodyReader.CreateClient(ReadHostBaseUrl(builder.Configuration)));
+        var bodyReader = CreateBodyReader(builder.Configuration);
 
         var commandListenClient = BuildServiceBusClient(
             serviceBusOptions.MissionCommandListenConnectionString, serviceBusOptions.FullyQualifiedNamespace);
@@ -82,16 +84,32 @@ internal static class ConversationEntryPoint
         return profiles;
     }
 
-    /// <summary>The Conversation Host's internal base URL, where the runner reads command bodies
+    private static ConversationHostBodyReader CreateBodyReader(IConfiguration configuration)
+    {
+        var hostBaseUrl = ReadHostBaseUrl(configuration);
+        var audience = RequiredHostId(configuration, HostAudienceKey);
+        var clientId = RequiredHostId(configuration, HostClientIdKey);
+        var credential = new ManagedIdentityCredential(ManagedIdentityId.FromUserAssignedClientId(clientId.ToString("D")));
+        return new ConversationHostBodyReader(ConversationHostBodyReader.CreateClient(hostBaseUrl), credential, audience);
+    }
+
+    /// <summary>The Conversation Host's internal HTTPS origin, where the runner reads command bodies
     /// (Phase 54 B10). Required once the durable entry point is enabled.</summary>
     private static Uri ReadHostBaseUrl(IConfiguration configuration)
     {
         var raw = configuration[HostBaseUrlKey];
-        if (Uri.TryCreate(raw, UriKind.Absolute, out var url) && (url.Scheme == Uri.UriSchemeHttp || url.Scheme == Uri.UriSchemeHttps))
+        if (Uri.TryCreate(raw, UriKind.Absolute, out var url)
+            && url.Scheme == Uri.UriSchemeHttps && url.AbsolutePath == "/"
+            && url.UserInfo.Length == 0 && url.Query.Length == 0 && url.Fragment.Length == 0)
             return url;
         throw new InvalidOperationException(
-            $"{HostBaseUrlKey} must be the Conversation Host's absolute http(s) URL when the durable entry point is enabled.");
+            $"{HostBaseUrlKey} must be the Conversation Host's absolute HTTPS origin when the durable entry point is enabled.");
     }
+
+    private static Guid RequiredHostId(IConfiguration configuration, string key) =>
+        Guid.TryParse(configuration[key], out var value) && value != Guid.Empty
+            ? value
+            : throw new InvalidOperationException($"{key} must be a non-empty GUID when the durable entry point is enabled.");
 
     private static RunnerDefaultProviderOptions ReadDefaultProvider(IConfiguration configuration) => new()
     {

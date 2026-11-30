@@ -82,10 +82,13 @@ public sealed class ConversationHostBodyReaderTests
         var request = Assert.Single(handler.Requests);
         Assert.Equal($"/conversations/{conversation:D}/contents/{reference.ContentId:D}", request.RequestUri!.AbsolutePath);
         Assert.Equal(member.ToString("D"), Assert.Single(request.Headers.GetValues(ConversationMemberHeader.Name)));
+        Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
+        Assert.Equal(HostBodyRouteHandler.WorkloadToken, request.Headers.Authorization?.Parameter);
+        Assert.Equal($"api://{HostBodyRouteHandler.Audience:D}/.default", Assert.Single(Assert.Single(handler.TokenRequests).Scopes));
     }
 
     [Fact]
-    public async Task Reads_a_body_through_the_host_route_as_the_member()
+    public async Task Reads_a_body_through_the_host_route_with_the_workload_token_and_member()
     {
         var conversationId = Guid.NewGuid();
         var member = Guid.NewGuid();
@@ -99,6 +102,9 @@ public sealed class ConversationHostBodyReaderTests
         Assert.Equal(HttpMethod.Get, request.Method);
         Assert.Equal(ConversationBodies.Route(conversationId, body.Reference.BodyId), request.RequestUri!.AbsolutePath);
         Assert.Equal(member, Guid.Parse(Assert.Single(request.Headers.GetValues(ConversationMemberHeader.Name))));
+        Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
+        Assert.Equal(HostBodyRouteHandler.WorkloadToken, request.Headers.Authorization?.Parameter);
+        Assert.Equal($"api://{HostBodyRouteHandler.Audience:D}/.default", Assert.Single(Assert.Single(handler.TokenRequests).Scopes));
     }
 
     [Fact]
@@ -111,6 +117,22 @@ public sealed class ConversationHostBodyReaderTests
             HostBodyRouteHandler.Reader(handler).ReadAsync(Guid.NewGuid(), null, body.Reference, CancellationToken.None));
 
         Assert.Equal(ConversationBodyReadFailure.NoMember, failure.Failure);
+        Assert.Empty(handler.TokenRequests);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task A_failed_workload_credential_is_a_generic_transport_failure_without_a_host_request()
+    {
+        var handler = new HostBodyRouteHandler(_ => throw new InvalidOperationException("No request expected.")) { CredentialFails = true };
+        var body = ConversationBodies.Create(Guid.NewGuid(), ConversationBodyFields.Goal, Text);
+
+        var failure = await Assert.ThrowsAsync<ConversationBodyReadException>(() =>
+            HostBodyRouteHandler.Reader(handler).ReadAsync(Guid.NewGuid(), Guid.NewGuid(), body.Reference, CancellationToken.None));
+
+        Assert.Equal(ConversationBodyReadFailure.Transport, failure.Failure);
+        Assert.DoesNotContain(HostBodyRouteHandler.CredentialError, failure.ToString());
+        Assert.Single(handler.TokenRequests);
         Assert.Empty(handler.Requests);
     }
 
@@ -152,12 +174,15 @@ public sealed class ConversationHostBodyReaderTests
         Assert.Equal(expected, failure.Failure);
     }
 
-    [Fact]
-    public async Task A_start_whose_body_read_fails_is_abandoned_with_nothing_saved_published_or_settled()
+    [Theory]
+    [InlineData("not-found")]
+    [InlineData("credential-unavailable")]
+    public async Task A_start_whose_body_read_fails_is_abandoned_with_nothing_saved_published_or_settled(string cause)
     {
         var bus = new FakeConversationBus();
         var settlements = new RecordingPublisher();
-        var reader = HostBodyRouteHandler.Reader(new HostBodyRouteHandler(_ => null));
+        var handler = new HostBodyRouteHandler(_ => null) { CredentialFails = cause == "credential-unavailable" };
+        var reader = HostBodyRouteHandler.Reader(handler);
         var consumer = DurableSettlementTests.Consumer(bus, reader, settlements, (_, _) => new ThrowingExpertRunner());
         var start = bus.Start(GenericDurableMissionProcessorTests.Launch(GenericDurableMissionProcessorTests.Package()), member: Guid.NewGuid());
 
@@ -165,6 +190,7 @@ public sealed class ConversationHostBodyReaderTests
             _ => throw new InvalidOperationException("No save expected."));
 
         Assert.Equal(CommandDisposition.Abandon, disposition);
+        Assert.Equal(cause == "credential-unavailable" ? 0 : 1, handler.Requests.Count);
         Assert.Empty(bus.Sent);
         Assert.Empty(settlements.Sent);
     }

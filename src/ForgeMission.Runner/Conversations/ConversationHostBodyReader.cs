@@ -1,5 +1,8 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
+using Azure.Core;
+using Azure.Identity;
 using ForgeMission.Conversations.Contracts;
 
 namespace ForgeMission.Runner.Conversations;
@@ -25,13 +28,15 @@ public sealed class ConversationBodyReadException(ConversationBodyReadFailure fa
 
 /// <summary>
 /// Reads a command's bodies from the Conversation Host (Phase 54 B10): <c>GET
-/// /conversations/{id}/bodies/{bodyId}</c> on the Host's internal ingress, as the command's member
-/// in <see cref="ConversationMemberHeader.Name"/>, exactly as ForgeAPI calls the Host. The bytes must
+/// /conversations/{id}/bodies/{bodyId}</c> on the Host's internal ingress, with a workload token and
+/// the command's member in <see cref="ConversationMemberHeader.Name"/>. The bytes must
 /// match the reference's size and SHA-256. Every failure is a <see cref="ConversationBodyReadException"/>;
 /// there are no client-side retries — broker redelivery is the retry.
 /// </summary>
-public sealed class ConversationHostBodyReader(HttpClient http)
+public sealed class ConversationHostBodyReader(HttpClient http, TokenCredential credential, Guid audience)
 {
+    private readonly TokenRequestContext _tokenContext = new([$"api://{audience:D}/.default"]);
+
     /// <summary>Per request. A body is at most 4 MiB on an internal hop; the message lock is renewed
     /// for 5 minutes, so a stalled read is abandoned long before the lock is at risk.</summary>
     public static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
@@ -39,7 +44,12 @@ public sealed class ConversationHostBodyReader(HttpClient http)
     /// <summary>The client for <paramref name="hostBaseUrl"/>: pooled connections are recycled so a
     /// long-lived singleton follows DNS changes.</summary>
     public static HttpClient CreateClient(Uri hostBaseUrl) =>
-        new(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) })
+        new(new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            AllowAutoRedirect = false,
+            UseCookies = false,
+        })
         {
             BaseAddress = hostBaseUrl,
             Timeout = RequestTimeout,
@@ -82,6 +92,11 @@ public sealed class ConversationHostBodyReader(HttpClient http)
         request.Headers.Add(ConversationMemberHeader.Name, member.ToString("D"));
         try
         {
+            var token = await credential.GetTokenAsync(_tokenContext, deadline.Token);
+            if (string.IsNullOrWhiteSpace(token.Token))
+                throw new AuthenticationFailedException("The workload credential did not return an access token.");
+
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             if (response.StatusCode != HttpStatusCode.OK)
                 throw new ConversationBodyReadException(ConversationBodyReadFailure.Status,
@@ -89,6 +104,11 @@ public sealed class ConversationHostBodyReader(HttpClient http)
             if (content is null) return await response.Content.ReadAsByteArrayAsync(deadline.Token);
             VerifyContentHeaders(response, content);
             return await ReadBoundedContentAsync(response.Content, content.ByteLength, deadline.Token);
+        }
+        catch (AuthenticationFailedException)
+        {
+            throw new ConversationBodyReadException(ConversationBodyReadFailure.Transport,
+                "The Conversation Host workload credential is unavailable.");
         }
         catch (HttpRequestException exception)
         {

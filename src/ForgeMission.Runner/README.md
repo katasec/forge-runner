@@ -61,14 +61,14 @@ For caller-side policy, durable conversation state, or local capability work, co
 flowchart LR
   Host[Conversation Host] -->|mission-command, session ordered| Runner
   Runner -->|conversation-progress, stable event ID| Host
-  Runner -->|GET bodies and contents, member header| Host
+  Runner -->|GET bodies and contents, workload token and member| Host
   Runner -->|run package| Core[Core + ChatClients]
   Runner -->|private-run-settlement| Billing[Billing service]
 ```
 
 ## Important flows and constraints
 
-- Durable named inputs use the canonical Host `contents` query with the command's member header.
+- Durable named inputs use the canonical Host `contents` query with a workload token and the command's member header.
   Every start/resume verifies the descriptor, exact byte length and SHA-256 before saving the
   execution boundary, then stages files under fresh scratch `inputs/<name>/content.{png,jpg,pdf,bin}`.
   Core 0.2.0 receives named strings and relative paths plus its runtime-only workspace/verified-path
@@ -84,7 +84,7 @@ flowchart LR
 - Tool loops exist only on the durable path: a root-scoped tool pause becomes a progress fact for the Host, which keeps the saved continuation; the Runner never obtains Desktop/Bob capability providers.
 - A durable start runs the mission with `ConversationCommand.Goal` (what the user typed) as its root input. When present, `MissionInput` holds only the earlier turns as the Host's `MissionHistory` JSON (Phase 58); the runner reads it with `MissionHistoryJson.Deserialize` into Core's `ChatHistory` and passes it on `PipelineRunOptions.ChatHistory`, so every llm step sends system + earlier turns + its own input ([MissionChatHistory](Conversations/MissionChatHistory.cs)). A first turn (no `MissionInput`) passes an empty `ChatHistory`, so step 1's input is still the Goal rather than Core's "Begin.". A continuation carries the start command's `MissionInput` reference and passes the same history on resume (Core never checkpoints it). A body that is not a non-empty `MissionHistory` fails the turn with a fixed reason before any provider call; there is no fallback to flat text.
 - Every model request is logged by shape only, always on and with no setting ([ModelRequestShapeLogger](ModelRequestShapeLogger.cs), category `ForgeMission.Runner.ModelRequests` on the durable path), e.g. `model request (stream): system + 3 messages [user, assistant, user]`. Roles are `user`, `assistant`, `assistant:tool-call`, `tool`; it never logs message text, tool names, or the model id.
-- Bodies (Phase 54 Task 8): every text field on the wire is a `ConversationBodyReference`. The runner reads a command's bodies (goal or mission input; continuation and tool result content) from the Host's internal body route `GET /conversations/{id}/bodies/{bodyId}` with `X-Forge-Member-Id` = the command's `MemberId`, before it saves the provider boundary ([ConversationHostBodyReader](Conversations/ConversationHostBodyReader.cs), 30 s per request, size and SHA-256 checked). Any read failure abandons the command for broker redelivery; after the last delivery the dead-letter path records Error + Failed. Base URL: `ConversationHostBaseUrl`, required when the durable entry point is enabled.
+- Bodies (Phase 54 Task 8): every text field on the wire is a `ConversationBodyReference`. The runner reads bodies from the Host's internal `GET /conversations/{id}/bodies/{bodyId}` with a workload bearer token and the command's `MemberId` in `X-Forge-Member-Id`. [ConversationHostBodyReader](Conversations/ConversationHostBodyReader.cs) acquires the token and verifies size and SHA-256 within the 30 s read deadline. A failed read abandons the command for broker redelivery. When the durable entry point is enabled, configure `ConversationHostBaseUrl` with the internal HTTPS origin, `ConversationHostAuth:Audience` with the Host API application's client ID, and `ConversationHostAuth:ClientId` with the runner's user-assigned managed identity client ID.
 - Each progress body is sent as 1..N raw-byte chunk messages (≤192 KiB, deterministic `MessageId`) in the conversation's progress session before the fact that references it, and before that fact's outbox save. The session-state outbox keeps only the small fact, so a crash between the chunks and the save is an ordinary Interrupted redelivery. A body the runner produces over 4 MiB fails the run with a short fixed reason ([ConversationFacts](Conversations/ConversationFacts.cs)).
 - A durable command is completed only after its progress fact is broker-accepted; redelivery reuses deterministic IDs. A requested local tool is a progress fact for the Host/client flow, never permission to reach a Desktop capability.
 - The mission-command session processor releases an idle session after 2 s (`SessionIdleTimeout`). It takes one conversation at a time, and the SDK default (60 s) held a finished conversation's session while another conversation's turn waited (Phase 53.8).

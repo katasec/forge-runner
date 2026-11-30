@@ -1,5 +1,7 @@
 using System.Net;
 using System.Text;
+using Azure.Core;
+using Azure.Identity;
 using ForgeMission.Conversations.Contracts;
 using ForgeMission.Runner.Conversations;
 
@@ -126,13 +128,21 @@ internal sealed class FakeConversationBus : IConversationProgressPublisher
 /// request and answers from <paramref name="serve"/> (null → 404), or with <see cref="Status"/>.</summary>
 internal sealed class HostBodyRouteHandler(Func<Guid, byte[]?> serve) : HttpMessageHandler
 {
+    public const string WorkloadToken = "runner-workload-token";
+    public const string CredentialError = "Private identity provider failure.";
+    public static readonly Guid Audience = Guid.Parse("22222222-2222-4222-8222-222222222222");
+
+    private readonly FakeHostCredential _credential = new();
+
     public List<HttpRequestMessage> Requests { get; } = [];
+    public IReadOnlyList<TokenRequestContext> TokenRequests => _credential.Requests;
+    public bool CredentialFails { set => _credential.Fails = value; }
     public HttpStatusCode? Status { get; set; }
     public Exception? Throw { get; set; }
     public Action<HttpResponseMessage>? ConfigureResponse { get; set; }
 
     public static ConversationHostBodyReader Reader(HostBodyRouteHandler handler) =>
-        new(new HttpClient(handler) { BaseAddress = new Uri("http://conversation-host.internal") });
+        new(new HttpClient(handler) { BaseAddress = new Uri("https://conversation-host.internal") }, handler._credential, Audience);
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
@@ -145,5 +155,23 @@ internal sealed class HostBodyRouteHandler(Func<Guid, byte[]?> serve) : HttpMess
             : new HttpResponseMessage(HttpStatusCode.NotFound);
         ConfigureResponse?.Invoke(response);
         return Task.FromResult(response);
+    }
+
+    private sealed class FakeHostCredential : TokenCredential
+    {
+        public List<TokenRequestContext> Requests { get; } = [];
+        public bool Fails { get; set; }
+
+        public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Requests.Add(requestContext);
+            if (Fails)
+                throw new AuthenticationFailedException(CredentialError);
+            return new AccessToken(WorkloadToken, DateTimeOffset.MaxValue);
+        }
+
+        public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(GetToken(requestContext, cancellationToken));
     }
 }
