@@ -3,3 +3,4 @@ obj/
 TestResults/
 artifacts*/
 .vs/
+.DS_Store
