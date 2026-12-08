@@ -122,7 +122,7 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         // The continuation carries the start command's MissionInput, so the resumed run has the same history.
         using var workspace = await MaterializeInputsAsync(command, readBodyAsync, readContentAsync, ct);
         var continuation = await readBodyAsync(command.OpaqueContinuation!, ct);
-        var toolContent = command.ToolResult!.Content is { } content ? await readBodyAsync(content, ct) : string.Empty;
+        var toolContent = command.ToolResult!.Content is { } content ? await readBodyAsync(content, ct) : null;
         if (await ReadHistoryAsync(command, readBodyAsync, ct) is not { } history)
             return await RejectContinuationAsync(command, session, MissionChatHistory.InvalidReason, outbox, ct);
         var state = session! with { CurrentCommandId = command.CommandId, Phase = WorkerSessionPhase.ExecutingProvider };

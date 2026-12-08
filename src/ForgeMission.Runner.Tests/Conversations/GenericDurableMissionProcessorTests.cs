@@ -549,6 +549,41 @@ public sealed class GenericDurableMissionProcessorTests
         Assert.Equal(ConversationRunStatus.Completed, resumed[^1].RunStatus);
     }
 
+    [Theory]
+    [InlineData(null, true, "ERROR [Failed]: Tool did not complete.")]
+    [InlineData("Read failed.", true, "ERROR [Failed]: Read failed.")]
+    [InlineData("File contents.", false, "File contents.")]
+    public async Task Hands_resume_sends_the_tool_result_only_to_the_requesting_expert(
+        string? toolContent, bool isError, string expectedAcknowledgement)
+    {
+        const string resumedReply = "The researcher completed the task.";
+        var bus = new FakeConversationBus();
+        var start = bus.Start(Launch(Package(agent: true, followUp: true), MissionHandsProfile.ProjectWorkspace));
+        var model = new RecordingChatClient(
+            new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("read-notes", "Read",
+                new Dictionary<string, object?> { ["file_path"] = "notes.txt" })]),
+            new ChatMessage(ChatRole.Assistant, resumedReply));
+        var processor = new MissionCommandProcessor(new DirectExpertRunner(model));
+        var waiting = await ProcessAsync(processor, start, null, bus);
+        var paused = Assert.Single(bus.Facts, fact => fact.Kind == ConversationEventKind.MissionHandsRequested);
+
+        await ProcessAsync(processor, bus.Resume(start, paused, toolContent, isError), waiting, bus);
+
+        Assert.Equal(3, model.Requests.Count);
+        var resumed = model.Requests[1];
+        Assert.Equal(ChatRole.Tool, resumed[^1].Role);
+        var call = Assert.IsType<FunctionCallContent>(Assert.Single(resumed[^2].Contents));
+        var acknowledgement = Assert.IsType<FunctionResultContent>(Assert.Single(resumed[^1].Contents));
+        Assert.Equal(paused.MissionHandsRequest!.ProviderToolCallId, call.CallId);
+        Assert.Equal(call.CallId, acknowledgement.CallId);
+        Assert.Equal(expectedAcknowledgement, acknowledgement.Result);
+
+        var next = model.Requests[2];
+        Assert.Equal([ChatRole.System, ChatRole.User], next.Select(message => message.Role));
+        Assert.Equal(resumedReply, next[1].Text);
+        Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
+    }
+
     [Fact]
     public async Task Redelivery_after_provider_boundary_is_interrupted_without_runner_replay()
     {
@@ -686,14 +721,20 @@ public sealed class GenericDurableMissionProcessorTests
         Assert.Equal(ConversationRunStatus.Failed, published[^1].RunStatus);
     }
 
-    internal static DurableMissionPackage Package(bool agent = false, string prompt = "{{task}}", string? profile = null)
+    internal static DurableMissionPackage Package(bool agent = false, string prompt = "{{task}}", string? profile = null, bool followUp = false)
     {
-        var mission = "mission Durable(task) = {\n    Researcher" + (profile is null ? "" : $" using {profile}") + "\n}\n";
+        var mission = "mission Durable(task) = {\n    Researcher" + (profile is null ? "" : $" using {profile}")
+            + (followUp ? " -> Writer" : "") + "\n}\n";
         var expert = "---\nname: Researcher\nkind: llm\ninput: task\noutput: answer\n" + (agent ? "role: agent\n" : "") + "---\n" + prompt;
-        var entry = new DurableResolvedExpert("Researcher", "inline", "experts/Researcher/expert.md", Hash(expert), expert);
-        var input = new DurableMissionPackageInput(1, "", mission, "Durable", "task", [
-            new DurableResolvedExpertInput(entry.Name, entry.LockSource, entry.LockPath, entry.LockHash, entry.ExpertMarkdown)]);
-        return new DurableMissionPackage(1, DurableMissionPackageValidator.ComputeHash(input), mission, "Durable", "task", [entry]);
+        List<DurableResolvedExpert> experts = [new("Researcher", "inline", "experts/Researcher/expert.md", Hash(expert), expert)];
+        if (followUp)
+        {
+            const string writer = "---\nname: Writer\nkind: llm\ninput: answer\noutput: summary\n---\nSummarize the researcher's answer.";
+            experts.Add(new("Writer", "inline", "experts/Writer/expert.md", Hash(writer), writer));
+        }
+        var input = new DurableMissionPackageInput(1, "", mission, "Durable", "task", experts.Select(entry =>
+            new DurableResolvedExpertInput(entry.Name, entry.LockSource, entry.LockPath, entry.LockHash, entry.ExpertMarkdown)).ToArray());
+        return new DurableMissionPackage(1, DurableMissionPackageValidator.ComputeHash(input), mission, "Durable", "task", experts.ToArray());
     }
 
     private static DurableMissionPackage ParallelOutputPackage(int files)
