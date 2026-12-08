@@ -31,28 +31,31 @@ internal sealed class ThrowingExpertRunner : IExpertRunner
         => throw new InvalidOperationException($"Executor must not run for expert '{expert.Name}' in this scenario.");
 }
 
-/// <summary>A model that records each request's messages and answers "ok", streamed or not.</summary>
-internal sealed class RecordingChatClient : IChatClient
+/// <summary>A model that records each request's messages and returns scripted replies, defaulting to "ok".</summary>
+internal sealed class RecordingChatClient(params ChatMessage[] replies) : IChatClient
 {
     public List<List<ChatMessage>> Requests { get; } = [];
 
     public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages,
         ChatOptions? options = null, CancellationToken cancellationToken = default)
-    {
-        Requests.Add(messages.ToList());
-        return Task.FromResult(new ChatResponse(
-            new ChatMessage(ChatRole.Assistant, "ok")));
-    }
+        => Task.FromResult(new ChatResponse(ReplyTo(messages)));
 
     public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        Requests.Add(messages.ToList());
+        var reply = ReplyTo(messages);
         await Task.Yield();
-        yield return new ChatResponseUpdate(ChatRole.Assistant, "ok");
+        yield return new ChatResponseUpdate(reply.Role, reply.Contents);
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null) => null;
     public void Dispose() { }
+
+    private ChatMessage ReplyTo(IEnumerable<ChatMessage> messages)
+    {
+        var index = Requests.Count;
+        Requests.Add(messages.ToList());
+        return index < replies.Length ? replies[index] : new(ChatRole.Assistant, "ok");
+    }
 }

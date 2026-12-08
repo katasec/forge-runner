@@ -108,7 +108,7 @@ internal sealed class FakeConversationBus : IConversationProgressPublisher
     }
 
     /// <summary>The ContinueAfterTool command the Host sends for <paramref name="paused"/>'s request.</summary>
-    public ConversationCommand Resume(ConversationCommand start, ConversationProgress paused, string toolContent)
+    public ConversationCommand Resume(ConversationCommand start, ConversationProgress paused, string? toolContent, bool isError = false)
     {
         var request = paused.MissionHandsRequest!;
         var commandId = ConversationDeterministicIds.MissionHandsContinuation(request.ToolRequestId);
@@ -117,7 +117,7 @@ internal sealed class FakeConversationBus : IConversationProgressPublisher
             CommandId = commandId,
             Kind = ConversationCommandKind.ContinueAfterTool,
             ToolResult = new ConversationToolResultWire(request.ToolRequestId,
-                AddCommandBody(commandId, ConversationBodyFields.Content, toolContent), false),
+                toolContent is null ? null : AddCommandBody(commandId, ConversationBodyFields.Content, toolContent), isError),
             OpaqueContinuation = paused.OpaqueContinuation,
             ProviderToolCallId = request.ProviderToolCallId,
         };

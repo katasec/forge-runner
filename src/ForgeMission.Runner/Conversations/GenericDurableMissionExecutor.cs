@@ -33,7 +33,7 @@ internal sealed class GenericDurableMissionExecutor(IReadOnlyDictionary<string, 
     }
 
     public async Task<MissionResult> ResumeAsync(DurableMissionPackage package, MissionHandsProfile profile,
-        ChatHistory history, PipelineExecutionWorkspace? workspace, string continuation, string providerToolCallId, string toolContent, bool toolFailed,
+        ChatHistory history, PipelineExecutionWorkspace? workspace, string continuation, string providerToolCallId, string? toolContent, bool toolFailed,
         Func<PipelineTraceEvent, CancellationToken, Task> trace, CancellationToken ct)
     {
         if (!TryPackage(package, out var validated, out var reason))
