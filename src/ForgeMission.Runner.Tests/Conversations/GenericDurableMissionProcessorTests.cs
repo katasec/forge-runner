@@ -223,9 +223,9 @@ public sealed class GenericDurableMissionProcessorTests
     {
         const string mission = "mission Durable(task) = {\n Extract -> Researcher\n}\n";
         const string script = "import json,os,sys; i=json.load(sys.stdin); p=i['task']; o=os.environ['FORGE_OUTPUT_DIR']; open(os.path.join(o,'result.bin'),'wb').write(bytes([0,255,128])); os.mkdir(os.path.join(o,'nested')); open(os.path.join(o,'nested','ignored.txt'),'w').write('ignored'); os.name!='nt' and os.mkfifo(os.path.join(o,'ignored.fifo')); os.name!='nt' and os.symlink(p,os.path.join(o,'ignored.link')); print(json.dumps({'result':{'bytes':list(open(p,'rb').read()),'asset':list(open('data.bin','rb').read()),'cwd':os.getcwd(),'cwd_matches':os.path.samefile(os.getcwd(),os.path.join(os.environ['FORGE_WORK_DIR'],'experts','Extract')),'path':p,'work':os.environ['FORGE_WORK_DIR']}}))";
-        var extract = "---\nname: Extract\nkind: exec\ninput: task\noutput: result\ncommand: python3\ninputs: [task]\noutputKey: result\nargs: " +
+        var extract = "---\nname: Extract\nkind: exec\ninput: task\noutput: result\ncommand: python3\ninputKeys:\n  - task: string\noutputKeys:\n  - result: object\nargs: " +
             JsonSerializer.Serialize(new[] { "read.py" }) + "\n---\nRead the staged input.";
-        const string researcher = "---\nname: Researcher\nkind: llm\ninput: result\noutput: answer\n---\n{{result}}";
+        const string researcher = "---\nname: Researcher\nkind: llm\ninput: result\noutput: answer\ninputKeys:\n  - result: object\n---\n{{result}}";
         DurableResolvedExpert[] experts = [
             new("Extract", "inline", "experts/Extract/expert.md", Hash(extract), extract),
             new("Researcher", "inline", "experts/Researcher/expert.md", Hash(researcher), researcher)];
@@ -249,8 +249,7 @@ public sealed class GenericDurableMissionProcessorTests
         {
             Assert.Equal("Researcher", expert.Name);
             Assert.Equal("inputs/task/content.bin", context["task"]);
-            using var result = JsonDocument.Parse(Assert.IsType<string>(context["result"]));
-            var value = result.RootElement;
+            var value = Assert.IsType<JsonElement>(context["result"]);
             Assert.Equal(bytes, value.GetProperty("bytes").EnumerateArray().Select(item => item.GetByte()).ToArray());
             Assert.Equal(new byte[] { 42, 0, 255 }, value.GetProperty("asset").EnumerateArray().Select(item => item.GetByte()).ToArray());
             scratch = value.GetProperty("work").GetString()!;
@@ -748,7 +747,7 @@ public sealed class GenericDurableMissionProcessorTests
                 $"open(os.path.join(b,'{name}'),'w').close(); until=time.monotonic()+5\n" +
                 $"while not os.path.exists(os.path.join(b,'{other}')):\n if time.monotonic()>until: raise RuntimeError('Sibling did not execute concurrently')\n time.sleep(0.01)\n" +
                 $"print(json.dumps({{'value':'{name}'}}))";
-            var markdown = $"---\nname: {name}\nkind: exec\ninput: task\noutput: {name.ToLowerInvariant()}\ninputs: [task]\noutputKey: value\ncommand: python3\nargs: " +
+            var markdown = $"---\nname: {name}\nkind: exec\ninput: task\noutput: {name.ToLowerInvariant()}\ninputKeys:\n  - task: string\noutputKeys:\n  - value: string\ncommand: python3\nargs: " +
                 JsonSerializer.Serialize(new[] { "-c", script }) + "\n---\nProduce binary output.";
             return new DurableResolvedExpert(name, "inline", $"experts/{name}/expert.md", Hash(markdown), markdown);
         }).ToArray();

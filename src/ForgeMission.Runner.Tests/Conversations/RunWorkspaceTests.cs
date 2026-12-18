@@ -1,3 +1,4 @@
+using System.Text.Json;
 using ForgeMission.Core.Runtime;
 using ForgeMission.Conversations.Contracts;
 
@@ -31,7 +32,7 @@ public sealed class RunWorkspaceTests
     public async Task Produced_files_register_for_later_exec_or_fail_before_exceeding_count(bool exceedCount)
     {
         const string source = "mission Durable(task) = { Reader }";
-        const string markdown = "---\nname: Reader\nkind: exec\ncommand: python3\ninputs: [task]\noutputKey: text\ninput: task\noutput: answer\nargs: [\"-c\", \"import json,sys; i=json.load(sys.stdin); print(json.dumps({'text':str(list(open(i['task'],'rb').read()))}))\"]\n---\nRead.";
+        const string markdown = "---\nname: Reader\nkind: exec\ncommand: python3\ninputKeys:\n  - task: string\noutputKeys:\n  - text: string\ninput: task\noutput: answer\nargs: [\"-c\", \"import json,sys; i=json.load(sys.stdin); print(json.dumps({'text':str(list(open(i['task'],'rb').read()))}))\"]\n---\nRead.";
         var expert = new DurableResolvedExpert("Reader", "inline", "experts/Reader/expert.md", "sha256:" +
             ConversationBodies.Sha256Hex(System.Text.Encoding.UTF8.GetBytes(markdown)), markdown);
         var input = new DurableMissionPackageInput(1, "", source, "Durable", "task", [
@@ -56,7 +57,8 @@ public sealed class RunWorkspaceTests
         var result = await executor.RunAsync(package, new Dictionary<string, string> { ["task"] = output.Artifact.RelativePath! },
             workspace.ExecutionWorkspace, new ChatHistory([]), MissionHandsProfile.NoHands, (_, _) => Task.CompletedTask, default);
         Assert.Equal(MissionStatus.Pass, result.Status);
-        Assert.Contains("0, 255, 128", result.Text);
+        using var outputJson = JsonDocument.Parse(result.Text);
+        Assert.Equal("[0, 255, 128]", outputJson.RootElement.GetProperty("text").GetString());
     }
 
     [Fact]
