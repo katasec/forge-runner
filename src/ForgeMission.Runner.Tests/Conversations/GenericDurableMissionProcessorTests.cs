@@ -720,7 +720,8 @@ public sealed class GenericDurableMissionProcessorTests
         Assert.Equal(ConversationRunStatus.Failed, published[^1].RunStatus);
     }
 
-    internal static DurableMissionPackage Package(bool agent = false, string prompt = "{{task}}", string? profile = null, bool followUp = false)
+    internal static DurableMissionPackage Package(bool agent = false, string prompt = "{{task}}", string? profile = null,
+        bool followUp = false, MissionModelSelection? selection = null)
     {
         var mission = "mission Durable(task) = {\n    Researcher" + (profile is null ? "" : $" using {profile}")
             + (followUp ? " -> Writer" : "") + "\n}\n";
@@ -732,8 +733,14 @@ public sealed class GenericDurableMissionProcessorTests
             experts.Add(new("Writer", "inline", "experts/Writer/expert.md", Hash(writer), writer));
         }
         var input = new DurableMissionPackageInput(1, "", mission, "Durable", "task", experts.Select(entry =>
-            new DurableResolvedExpertInput(entry.Name, entry.LockSource, entry.LockPath, entry.LockHash, entry.ExpertMarkdown)).ToArray());
-        return new DurableMissionPackage(1, DurableMissionPackageValidator.ComputeHash(input), mission, "Durable", "task", experts.ToArray());
+            new DurableResolvedExpertInput(entry.Name, entry.LockSource, entry.LockPath, entry.LockHash, entry.ExpertMarkdown)).ToArray())
+        {
+            Selection = selection is null ? null : new(selection.Provider, selection.Model),
+        };
+        return new DurableMissionPackage(1, DurableMissionPackageValidator.ComputeHash(input), mission, "Durable", "task", experts.ToArray())
+        {
+            Selection = selection,
+        };
     }
 
     private static DurableMissionPackage ParallelOutputPackage(int files)

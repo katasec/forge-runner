@@ -53,6 +53,18 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         Func<ConversationBodyReference, CancellationToken, Task<string>> readBodyAsync, CancellationToken ct,
         Func<MissionContentReference, CancellationToken, Task<byte[]>>? readContentAsync)
     {
+        GenericDurableMissionExecutor.TryPackage(command.Launch?.Package, out var package, out var reason);
+        return await ProcessAsync(command, tenantId, session, package, reason, saveSessionAsync, publisher, readBodyAsync, ct, readContentAsync);
+    }
+
+    internal async Task<WorkerSessionState> ProcessAsync(
+        ConversationCommand command, string tenantId, WorkerSessionState? session,
+        ValidatedDurableMissionPackage? package, string? packageReason,
+        Func<WorkerSessionState, CancellationToken, Task> saveSessionAsync,
+        IConversationProgressPublisher publisher,
+        Func<ConversationBodyReference, CancellationToken, Task<string>> readBodyAsync, CancellationToken ct,
+        Func<MissionContentReference, CancellationToken, Task<byte[]>>? readContentAsync)
+    {
         var outbox = new Outbox(command, tenantId, saveSessionAsync, publisher);
         if (session?.PendingProgressJson is not null)
             session = await outbox.FlushPendingAsync(session, ct);
@@ -61,10 +73,10 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
 
         var deltas = new DeltaPublisher(command, tenantId, publisher, new ConversationDeltaBatcher(_clock), _logger);
         if (command.Kind == ConversationCommandKind.ContinueAfterTool)
-            return await ContinueAsync(command, session, outbox, deltas, readBodyAsync, ct, readContentAsync);
+            return await ContinueAsync(command, session, package, packageReason, outbox, deltas, readBodyAsync, ct, readContentAsync);
         if (command.Kind != ConversationCommandKind.StartMission || session is { Phase: not WorkerSessionPhase.Terminal })
             return session ?? new WorkerSessionState(command.CommandId, command.RunId, WorkerSessionPhase.Terminal, 0, null);
-        return await StartAsync(command, outbox, deltas, readBodyAsync, ct, readContentAsync);
+        return await StartAsync(command, package, packageReason, outbox, deltas, readBodyAsync, ct, readContentAsync);
     }
 
     /// <summary>A redelivery of the command this session already holds: a no-op unless it crossed the
@@ -79,18 +91,19 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         return terminal;
     }
 
-    private async Task<WorkerSessionState> StartAsync(ConversationCommand command, Outbox outbox, DeltaPublisher deltas,
+    private async Task<WorkerSessionState> StartAsync(ConversationCommand command, ValidatedDurableMissionPackage? package,
+        string? packageReason, Outbox outbox, DeltaPublisher deltas,
         Func<ConversationBodyReference, CancellationToken, Task<string>> readBodyAsync, CancellationToken ct,
         Func<MissionContentReference, CancellationToken, Task<byte[]>>? readContentAsync)
     {
-        string? packageReason = null;
-        if (command.RunId is null || command.Launch?.Package is null ||
-            !GenericDurableMissionExecutor.TryPackage(command.Launch.Package, out _, out packageReason))
+        if (command.RunId is null || command.Launch?.Package is null)
+            return await RejectStartAsync(command, "Unsupported legacy mission command.", outbox, ct);
+        if (package is null)
             return await RejectStartAsync(command, packageReason ?? "Unsupported legacy mission command.", outbox, ct);
 
         // Read before the provider boundary is saved: a failed read leaves the session untouched.
         // Goal is always the root input; MissionInput, when present, holds only the earlier turns.
-        using var workspace = await MaterializeInputsAsync(command, readBodyAsync, readContentAsync, ct);
+        using var workspace = await MaterializeInputsAsync(command, package, readBodyAsync, readContentAsync, ct);
         if (await ReadHistoryAsync(command, readBodyAsync, ct) is not { } history)
             return await RejectStartAsync(command, MissionChatHistory.InvalidReason, outbox, ct);
         var state = new WorkerSessionState(command.CommandId, command.RunId, WorkerSessionPhase.ExecutingProvider, 0, null,
@@ -105,22 +118,25 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
         }
 
         MissionResult result;
-        try { result = await _executor.RunAsync(command.Launch.Package, workspace.ContextVars, workspace.ExecutionWorkspace, history, command.Launch.Profile, Trace, ct); }
+        try { result = await _executor.RunAsync(package, workspace.ContextVars, workspace.ExecutionWorkspace, history, command.Launch.Profile, Trace, ct); }
         catch (Exception exception) when (!ct.IsCancellationRequested && exception is not WorkerOutboxFailureException)
         { result = new MissionResult(command.MissionRef, string.Empty, MissionStatus.Fail, exception.Message); }
         return await FinishExecutionAsync(command, state, result, outbox, progressGate, ct);
     }
 
     private async Task<WorkerSessionState> ContinueAsync(ConversationCommand command, WorkerSessionState? session,
+        ValidatedDurableMissionPackage? package, string? packageReason,
         Outbox outbox, DeltaPublisher deltas, Func<ConversationBodyReference, CancellationToken, Task<string>> readBodyAsync,
         CancellationToken ct, Func<MissionContentReference, CancellationToken, Task<byte[]>>? readContentAsync)
     {
         if (ContinuationRejection(command, session) is { } rejection)
             return await RejectContinuationAsync(command, session, rejection, outbox, ct);
+        if (package is null)
+            return await RejectContinuationAsync(command, session, packageReason!, outbox, ct);
 
         // Read before the provider boundary is saved: a failed read leaves the session untouched.
         // The continuation carries the start command's MissionInput, so the resumed run has the same history.
-        using var workspace = await MaterializeInputsAsync(command, readBodyAsync, readContentAsync, ct);
+        using var workspace = await MaterializeInputsAsync(command, package, readBodyAsync, readContentAsync, ct);
         var continuation = await readBodyAsync(command.OpaqueContinuation!, ct);
         var toolContent = command.ToolResult!.Content is { } content ? await readBodyAsync(content, ct) : null;
         if (await ReadHistoryAsync(command, readBodyAsync, ct) is not { } history)
@@ -135,7 +151,7 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
             finally { progressGate.Release(); }
         }
         MissionResult result;
-        try { result = await _executor.ResumeAsync(command.Launch!.Package!, command.Launch.Profile, history, workspace.ExecutionWorkspace, continuation,
+        try { result = await _executor.ResumeAsync(package, command.Launch!.Profile, history, workspace.ExecutionWorkspace, continuation,
             command.ProviderToolCallId!, toolContent, command.ToolResult.IsError, Trace, ct); }
         catch (Exception exception) when (!ct.IsCancellationRequested && exception is not WorkerOutboxFailureException)
         { result = new MissionResult(command.MissionRef, string.Empty, MissionStatus.Fail, exception.Message); }
@@ -176,17 +192,15 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
             ? await outbox.SendAsync(state, fact, ct) : state;
     }
 
-    private static async Task<RunWorkspace> MaterializeInputsAsync(ConversationCommand command,
+    private static async Task<RunWorkspace> MaterializeInputsAsync(ConversationCommand command, ValidatedDurableMissionPackage package,
         Func<ConversationBodyReference, CancellationToken, Task<string>> readBodyAsync,
         Func<MissionContentReference, CancellationToken, Task<byte[]>>? readContentAsync, CancellationToken ct)
     {
-        if (!GenericDurableMissionExecutor.TryPackage(command.Launch!.Package, out var package, out var packageReason))
-            throw new ConversationBodyReadException(ConversationBodyReadFailure.HashMismatch, packageReason!);
         MissionNamedInputs? inputs;
         try
         {
             inputs = command.NamedInputs is null
-                ? new MissionNamedInputs(new() { [package!.Input.RootInputName] = await readBodyAsync(command.Goal, ct) }, [])
+                ? new MissionNamedInputs(new() { [package.Input.RootInputName] = await readBodyAsync(command.Goal, ct) }, [])
                 : JsonSerializer.Deserialize(await readBodyAsync(command.NamedInputs, ct),
                     ConversationContractsJsonContext.StrictMissionInputs.MissionNamedInputs);
         }
@@ -198,10 +212,10 @@ public sealed class MissionCommandProcessor(IReadOnlyDictionary<string, IExpertR
                 item.ByteLength < 0 || item.ByteLength > MissionContentLimits.MaxContentBytes) ||
             inputs.Artifacts.Values.Sum(item => item.ByteLength) > MissionContentLimits.MaxInputBytes)
             throw new ConversationBodyReadException(ConversationBodyReadFailure.HashMismatch, "Canonical named inputs are invalid.");
-        if (!DurableMissionPackageValidator.TryValidateInputNames(package!,
+        if (!DurableMissionPackageValidator.TryValidateInputNames(package,
                 inputs.Strings.Keys.Concat(inputs.Artifacts.Keys).ToArray(), out var reason))
             throw new ConversationBodyReadException(ConversationBodyReadFailure.HashMismatch, reason!);
-        return await RunWorkspace.CreateAsync(inputs, package!, readContentAsync ?? ((_, _) =>
+        return await RunWorkspace.CreateAsync(inputs, package, readContentAsync ?? ((_, _) =>
             throw new ConversationBodyReadException(ConversationBodyReadFailure.Transport, "Content reader is unavailable.")), ct);
     }
 

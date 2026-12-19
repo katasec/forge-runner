@@ -24,9 +24,10 @@ Provider-backed compute must be isolated from presentation and account state so 
   entry point.
 - The durable queue entry point ([Conversations](Conversations/ConversationEntryPoint.cs)):
   `private-mission-command` consumption, Service Bus session recovery state, generic durable package
-  execution on deployment-owned provider profiles (`default` from `Runner:Default*` for steps without
-  `using`; one binding per Core-listed name from `Runner:Profiles:<name>:{Provider,Model,ApiKey,Endpoint}`,
-  today `anthropic`, for `using <name>`; a durable settlement reports the model of the package's one profile), and
+  execution on deployment-owned provider profiles. A pinned model uses the matching provider's
+  server credentials and endpoint and binds the package's single LLM alias. A legacy package uses
+  `default` from `Runner:Default*` or its configured named profile. Each segment settles with the
+  model used for execution. This entry point also owns
   `private-conversation-progress` publishing, and the version check on a saved continuation (it records
   this build's informational version and the mission package hash at pause; a resume against
   either one changed fails the run explicitly). Enabled only when `ConversationServiceBus` carries a
