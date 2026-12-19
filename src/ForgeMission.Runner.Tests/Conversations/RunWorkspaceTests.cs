@@ -54,7 +54,7 @@ public sealed class RunWorkspaceTests
         workspace.RegisterOutput(output.Artifact);
         Assert.Equal(output.Artifact.Content!.Sha256, workspace.ExecutionWorkspace.ArtifactPaths[output.Artifact.RelativePath!]);
         var executor = new ForgeMission.Runner.Conversations.GenericDurableMissionExecutor(new Dictionary<string, IExpertRunner>());
-        var result = await executor.RunAsync(package, new Dictionary<string, string> { ["task"] = output.Artifact.RelativePath! },
+        var result = await executor.RunAsync(validated!, new Dictionary<string, string> { ["task"] = output.Artifact.RelativePath! },
             workspace.ExecutionWorkspace, new ChatHistory([]), MissionHandsProfile.NoHands, (_, _) => Task.CompletedTask, default);
         Assert.Equal(MissionStatus.Pass, result.Status);
         using var outputJson = JsonDocument.Parse(result.Text);

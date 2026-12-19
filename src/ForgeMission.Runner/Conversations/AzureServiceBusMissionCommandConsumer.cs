@@ -154,17 +154,16 @@ public sealed class AzureServiceBusMissionCommandConsumer(
         var addressable = (AddressableCommand)classification;
         var session = await loadSessionAsync(ct);
 
-        // One usage-tracked runner per profile per command = one run segment, so token counts never
-        // bleed across commands.
+        // Bind one usage-tracked runner for this segment and carry its model into settlement.
+        var command = addressable.Command;
         var usage = new UsageAccumulator();
-        var runners = profiles.ToDictionary(profile => profile.Key, profile => buildRunner(profile.Value, usage), StringComparer.Ordinal);
+        var (package, packageReason, model, runners) = BindCommand(command.Launch?.Package, usage);
         var processor = new MissionCommandProcessor(runners, logger: logger);
         var clock = Stopwatch.StartNew();
-        var command = addressable.Command;
         try
         {
             await processor.ProcessAsync(
-                command, addressable.TenantId, session,
+                command, addressable.TenantId, session, package, packageReason,
                 saveSessionAsync: saveSessionAsync,
                 publisher: publisher,
                 readBodyAsync: (reference, readCt) => bodies.ReadAsync(command.ConversationId, command.MemberId, reference, readCt),
@@ -182,28 +181,53 @@ public sealed class AzureServiceBusMissionCommandConsumer(
         logger.LogInformation(
             "Processed command '{MessageId}' — {InputTokens}+{OutputTokens} tok",
             message.MessageId, usage.InputTokens, usage.OutputTokens);
-        await SettleSegmentAsync(command, usage, clock.Elapsed);
+        await SettleSegmentAsync(command, usage, clock.Elapsed, model);
         return CommandDisposition.Complete;
     }
 
-    /// <summary>The model this command's llm steps ran on: Core runs every llm step of a package on
-    /// one profile. A command without a valid package made no provider call and settles zero
-    /// tokens at the default profile's model.</summary>
-    internal string? ModelFor(ConversationCommand command) =>
-        profiles[GenericDurableMissionExecutor.TryPackage(command.Launch?.Package, out var validated, out _)
-            ? validated!.ProviderProfileNames.SingleOrDefault() ?? DurableMissionPackageValidator.DefaultProviderProfile
-            : DurableMissionPackageValidator.DefaultProviderProfile].Model;
+    private (ValidatedDurableMissionPackage? Package, string? Reason, string? Model, IReadOnlyDictionary<string, IExpertRunner> Runners)
+        BindCommand(DurableMissionPackage? input, UsageAccumulator usage)
+    {
+        var runners = new Dictionary<string, IExpertRunner>(StringComparer.Ordinal);
+        if (!GenericDurableMissionExecutor.TryPackage(input, out var package, out var reason))
+        {
+            var defaultModel = input?.Selection is null ? profiles.GetValueOrDefault(DurableMissionPackageValidator.DefaultProviderProfile)?.Model : null;
+            return (null, reason, defaultModel, runners);
+        }
+
+        var alias = package!.ProviderProfileNames.SingleOrDefault() ?? DurableMissionPackageValidator.DefaultProviderProfile;
+        var profile = ResolveProfile(alias, package.Input.Selection);
+        if (profile is null)
+            return (null, "The mission's provider is not configured for hosted execution.", null, runners);
+
+        runners.Add(alias, buildRunner(profile, usage));
+        return (package, null, profile.Model, runners);
+    }
+
+    private ProviderProfile? ResolveProfile(string alias, DurableModelSelection? selection)
+    {
+        if (selection is null) return profiles.GetValueOrDefault(alias);
+
+        var configured = profiles.Values.FirstOrDefault(profile => string.Equals(profile.Provider, selection.Provider, StringComparison.OrdinalIgnoreCase));
+        return configured is null ? null : new ProviderProfile
+        {
+            Provider = configured.Provider,
+            ApiKey = configured.ApiKey,
+            Endpoint = configured.Endpoint,
+            Model = selection.Model,
+        };
+    }
 
     /// <summary>Each command is one segment of its run (segment = command id), so a paused-then-
     /// resumed turn settles twice. The Host stamps every command with the conversation's owner
     /// (Phase 52.1 Task 5); a historic command with no member is logged as unsettled.</summary>
-    private Task SettleSegmentAsync(ConversationCommand command, UsageAccumulator usage, TimeSpan elapsed) =>
+    private Task SettleSegmentAsync(ConversationCommand command, UsageAccumulator usage, TimeSpan elapsed, string? model) =>
         settlement.SettleAsync(
             memberId: command.MemberId,
             runId: (command.RunId ?? command.CommandId).ToString("N"),
             segment: command.CommandId.ToString("N"),
             missionRef: command.MissionRef,
-            usage: new RunUsage(usage.InputTokens, usage.OutputTokens, elapsed.TotalSeconds, ModelFor(command)));
+            usage: new RunUsage(usage.InputTokens, usage.OutputTokens, elapsed.TotalSeconds, model));
 
     private async Task ProcessDeadLetterAsync(ProcessMessageEventArgs args)
     {

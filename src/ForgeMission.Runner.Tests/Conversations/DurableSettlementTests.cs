@@ -18,22 +18,70 @@ namespace ForgeMission.Runner.Tests.Conversations;
 /// </summary>
 public sealed class DurableSettlementTests
 {
-    [Fact]
-    public async Task A_paused_then_resumed_turn_settles_each_segment_to_the_commands_member()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_paused_then_resumed_turn_executes_and_settles_with_the_same_model(bool pinned)
     {
         var member = Guid.NewGuid();
         var settlements = new RecordingPublisher();
-        var (start, resume) = await RunPausedThenResumedTurnAsync(member, settlements);
+        var selection = pinned ? new MissionModelSelection("anthropic", "claude-opus-5-5") : null;
+        var expectedModel = selection?.Model ?? Profiles["default"].Model;
+        var (start, resume, boundProfiles) = await RunPausedThenResumedTurnAsync(member, settlements, selection);
 
         Assert.Equal(2, settlements.Sent.Count);
+        Assert.Equal(2, boundProfiles.Count);
+        Assert.All(boundProfiles, profile =>
+        {
+            var configured = Profiles[pinned ? "anthropic" : "default"];
+            Assert.Equal((configured.Provider, configured.ApiKey, configured.Endpoint), (profile.Provider, profile.ApiKey, profile.Endpoint));
+            Assert.Equal(expectedModel, profile.Model);
+        });
         Assert.All(settlements.Sent, s =>
         {
             Assert.Equal(member, s.MemberId);
             Assert.Equal(start.RunId!.Value.ToString("N"), s.RunId);
             Assert.Equal("Durable", s.MissionRef);
-            Assert.Equal("test-model", s.Usage.Model);
+            Assert.Equal(expectedModel, s.Usage.Model);
+            Assert.Equal(10, s.Usage.InputTokens);
+            Assert.Equal(4, s.Usage.OutputTokens);
         });
         Assert.Equal([start.CommandId.ToString("N"), resume.CommandId.ToString("N")], settlements.Sent.Select(s => s.Segment));
+    }
+
+    [Theory]
+    [InlineData("mismatched pair", "not supported")]
+    [InlineData("mixed profiles", "exactly one reachable")]
+    [InlineData("unconfigured alias", "not configured")]
+    [InlineData("unconfigured provider", "not configured")]
+    public async Task Invalid_selection_or_unconfigured_profile_fails_before_building_a_runner(string fault, string expectedReason)
+    {
+        var selection = fault switch
+        {
+            "mismatched pair" => new MissionModelSelection("openai", "claude-opus-5-5"),
+            "unconfigured alias" => null,
+            _ => new MissionModelSelection("anthropic", "claude-opus-5-5"),
+        };
+        var profiles = fault == "unconfigured provider"
+            ? new Dictionary<string, ProviderProfile> { ["default"] = Profiles["default"] }
+            : Profiles;
+        var settlements = new RecordingPublisher();
+        var bus = new FakeConversationBus();
+        var consumer = Consumer(bus, Reader(bus), settlements,
+            (_, _) => throw new InvalidOperationException("An invalid package must not build a runner."), profiles);
+        var package = GenericDurableMissionProcessorTests.Package(profile: "review", followUp: fault == "mixed profiles", selection: selection);
+        var start = bus.Start(GenericDurableMissionProcessorTests.Launch(package), member: Guid.NewGuid());
+
+        var disposition = await ProcessAsync(consumer, start, () => null, _ => { });
+
+        Assert.Equal(CommandDisposition.Complete, disposition);
+        Assert.Equal(ConversationRunStatus.Failed, bus.Facts[^1].RunStatus);
+        var error = Assert.Single(bus.Facts, fact => fact.Kind == ConversationEventKind.Error);
+        Assert.Contains(expectedReason, bus.Text(error.Reason));
+        var usage = Assert.Single(settlements.Sent).Usage;
+        Assert.Equal(0, usage.InputTokens);
+        Assert.Equal(0, usage.OutputTokens);
+        Assert.Null(usage.Model);
     }
 
     [Fact]
@@ -77,7 +125,7 @@ public sealed class DurableSettlementTests
     private static readonly IReadOnlyDictionary<string, ProviderProfile> Profiles = new Dictionary<string, ProviderProfile>(StringComparer.Ordinal)
     {
         ["default"] = new() { Provider = "openai", Model = "test-model" },
-        ["anthropic"] = new() { Provider = "anthropic", Model = "claude-haiku-4-5-20251001" },
+        ["anthropic"] = new() { Provider = "anthropic", Model = "claude-haiku-4-5-20251001", ApiKey = "server-key", Endpoint = "https://provider.test" },
     };
 
     [Fact]
@@ -97,24 +145,26 @@ public sealed class DurableSettlementTests
 
     /// <summary>Drives a start that pauses for a hands tool and its resume through the consumer's
     /// SDK-independent core, carrying session state between them as the session queue would.</summary>
-    private static async Task<(ConversationCommand Start, ConversationCommand Resume)> RunPausedThenResumedTurnAsync(
-        Guid? member, RecordingPublisher settlements)
+    private static async Task<(ConversationCommand Start, ConversationCommand Resume, List<ProviderProfile> BoundProfiles)> RunPausedThenResumedTurnAsync(
+        Guid? member, RecordingPublisher settlements, MissionModelSelection? selection)
     {
         var calls = 0;
-        var runner = new FakeExpertRunner((_, context) =>
+        var boundProfiles = new List<ProviderProfile>();
+        var bus = new FakeConversationBus();
+        var consumer = Consumer(bus, Reader(bus), settlements, (profile, usage) =>
         {
-            if (calls++ == 0)
+            boundProfiles.Add(profile);
+            return new FakeExpertRunner((_, context) =>
             {
+                usage.Add(new UsageDetails { InputTokenCount = 10, OutputTokenCount = 4 });
+                if (calls++ != 0) return new StepEnvelope("resumed answer");
                 context["tool_calls"] = (IReadOnlyList<FunctionCallContent>)[new FunctionCallContent("provider-call", "Read",
                     new Dictionary<string, object?> { ["file_path"] = "notes.txt" })];
                 return new StepEnvelope("requesting read");
-            }
-            return new StepEnvelope("resumed answer");
+            });
         });
-        var bus = new FakeConversationBus();
-        var consumer = Consumer(bus, Reader(bus), settlements, (_, _) => runner);
-        var start = bus.Start(GenericDurableMissionProcessorTests.Launch(GenericDurableMissionProcessorTests.Package(agent: true),
-            MissionHandsProfile.ProjectWorkspace), member: member);
+        var package = GenericDurableMissionProcessorTests.Package(agent: true, profile: selection is null ? null : "review", selection: selection);
+        var start = bus.Start(GenericDurableMissionProcessorTests.Launch(package, MissionHandsProfile.ProjectWorkspace), member: member);
 
         WorkerSessionState? session = null;
         Assert.Equal(CommandDisposition.Complete, await ProcessAsync(consumer, start, () => session, s => session = s));
@@ -125,13 +175,14 @@ public sealed class DurableSettlementTests
 
         Assert.Equal(2, calls);
         Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
-        return (start, resume);
+        return (start, resume, boundProfiles);
     }
 
     internal static AzureServiceBusMissionCommandConsumer Consumer(FakeConversationBus bus, ConversationHostBodyReader reader,
-        RecordingPublisher settlements, Func<ProviderProfile, UsageAccumulator, IExpertRunner> buildRunner) =>
+        RecordingPublisher settlements, Func<ProviderProfile, UsageAccumulator, IExpertRunner> buildRunner,
+        IReadOnlyDictionary<string, ProviderProfile>? profiles = null) =>
         new(new ServiceBusClient("Endpoint=sb://unused.servicebus.windows.net/;SharedAccessKeyName=unused;SharedAccessKey=dW51c2Vk"),
-            new ConversationServiceBusOptions(), Profiles, buildRunner, bus, reader,
+            new ConversationServiceBusOptions(), profiles ?? Profiles, buildRunner, bus, reader,
             new RunSettlementReporter(settlements, NullLogger<RunSettlementReporter>.Instance),
             NullLogger<AzureServiceBusMissionCommandConsumer>.Instance);
 
