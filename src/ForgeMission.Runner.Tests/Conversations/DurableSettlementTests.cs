@@ -19,17 +19,18 @@ namespace ForgeMission.Runner.Tests.Conversations;
 public sealed class DurableSettlementTests
 {
     [Theory]
-    [InlineData("default", null)]
-    [InlineData("anthropic", "claude-opus-5-5")]
-    [InlineData("default", "gpt-6-luna")]
-    public async Task A_paused_then_resumed_turn_executes_and_settles_with_the_same_model(string profileName, string? pinnedModel)
+    [InlineData("default", null, 0L)]
+    [InlineData("anthropic", "claude-opus-5-5", 5_000L)]
+    [InlineData("default", "gpt-6-luna", 2_048L)]
+    public async Task A_paused_then_resumed_turn_executes_and_settles_with_the_same_model(
+        string profileName, string? pinnedModel, long cached)
     {
         var member = Guid.NewGuid();
         var settlements = new RecordingPublisher();
         var configured = Profiles[profileName];
         var selection = pinnedModel is null ? null : new MissionModelSelection(configured.Provider, pinnedModel);
         var expectedModel = pinnedModel ?? configured.Model;
-        var (start, resume, boundProfiles) = await RunPausedThenResumedTurnAsync(member, settlements, selection);
+        var (start, resume, boundProfiles) = await RunPausedThenResumedTurnAsync(member, settlements, selection, cached);
 
         Assert.Equal(2, settlements.Sent.Count);
         Assert.Equal(2, boundProfiles.Count);
@@ -48,7 +49,6 @@ public sealed class DurableSettlementTests
             Assert.Equal(4, s.Usage.OutputTokens);
         });
         Assert.Equal([start.CommandId.ToString("N"), resume.CommandId.ToString("N")], settlements.Sent.Select(s => s.Segment));
-        var cached = profileName == "anthropic" ? 5_000L : 0L;
         Assert.Equal([cached, 0L], settlements.Sent.Select(s => s.Usage.CacheCreationInputTokens));
         Assert.Equal([0L, cached], settlements.Sent.Select(s => s.Usage.CacheReadInputTokens));
     }
@@ -150,7 +150,7 @@ public sealed class DurableSettlementTests
     /// <summary>Drives a start that pauses for a hands tool and its resume through the consumer's
     /// SDK-independent core, carrying session state between them as the session queue would.</summary>
     private static async Task<(ConversationCommand Start, ConversationCommand Resume, List<ProviderProfile> BoundProfiles)> RunPausedThenResumedTurnAsync(
-        Guid? member, RecordingPublisher settlements, MissionModelSelection? selection)
+        Guid? member, RecordingPublisher settlements, MissionModelSelection? selection, long cached)
     {
         var calls = 0;
         var boundProfiles = new List<ProviderProfile>();
@@ -161,10 +161,10 @@ public sealed class DurableSettlementTests
             return new FakeExpertRunner((_, context) =>
             {
                 var details = new UsageDetails { InputTokenCount = 10, OutputTokenCount = 4 };
-                if (profile.Provider == "anthropic")
+                if (cached > 0)
                 {
                     var key = calls == 0 ? nameof(UsageAccumulator.CacheCreationInputTokens) : nameof(UsageAccumulator.CacheReadInputTokens);
-                    details.AdditionalCounts = new() { [key] = 5_000 };
+                    details.AdditionalCounts = new() { [key] = cached };
                 }
                 usage.Add(details);
                 if (calls++ != 0) return new StepEnvelope("resumed answer");
