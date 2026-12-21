@@ -19,21 +19,22 @@ namespace ForgeMission.Runner.Tests.Conversations;
 public sealed class DurableSettlementTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_paused_then_resumed_turn_executes_and_settles_with_the_same_model(bool pinned)
+    [InlineData("default", null)]
+    [InlineData("anthropic", "claude-opus-5-5")]
+    [InlineData("default", "gpt-6-luna")]
+    public async Task A_paused_then_resumed_turn_executes_and_settles_with_the_same_model(string profileName, string? pinnedModel)
     {
         var member = Guid.NewGuid();
         var settlements = new RecordingPublisher();
-        var selection = pinned ? new MissionModelSelection("anthropic", "claude-opus-5-5") : null;
-        var expectedModel = selection?.Model ?? Profiles["default"].Model;
+        var configured = Profiles[profileName];
+        var selection = pinnedModel is null ? null : new MissionModelSelection(configured.Provider, pinnedModel);
+        var expectedModel = pinnedModel ?? configured.Model;
         var (start, resume, boundProfiles) = await RunPausedThenResumedTurnAsync(member, settlements, selection);
 
         Assert.Equal(2, settlements.Sent.Count);
         Assert.Equal(2, boundProfiles.Count);
         Assert.All(boundProfiles, profile =>
         {
-            var configured = Profiles[pinned ? "anthropic" : "default"];
             Assert.Equal((configured.Provider, configured.ApiKey, configured.Endpoint), (profile.Provider, profile.ApiKey, profile.Endpoint));
             Assert.Equal(expectedModel, profile.Model);
         });
@@ -124,7 +125,7 @@ public sealed class DurableSettlementTests
 
     private static readonly IReadOnlyDictionary<string, ProviderProfile> Profiles = new Dictionary<string, ProviderProfile>(StringComparer.Ordinal)
     {
-        ["default"] = new() { Provider = "openai", Model = "test-model" },
+        ["default"] = new() { Provider = "openai", Model = "test-model", ApiKey = "openai-key", Endpoint = "https://openai.test" },
         ["anthropic"] = new() { Provider = "anthropic", Model = "claude-haiku-4-5-20251001", ApiKey = "server-key", Endpoint = "https://provider.test" },
     };
 
