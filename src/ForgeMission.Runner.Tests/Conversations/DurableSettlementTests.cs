@@ -48,6 +48,9 @@ public sealed class DurableSettlementTests
             Assert.Equal(4, s.Usage.OutputTokens);
         });
         Assert.Equal([start.CommandId.ToString("N"), resume.CommandId.ToString("N")], settlements.Sent.Select(s => s.Segment));
+        var cached = profileName == "anthropic" ? 5_000L : 0L;
+        Assert.Equal([cached, 0L], settlements.Sent.Select(s => s.Usage.CacheCreationInputTokens));
+        Assert.Equal([0L, cached], settlements.Sent.Select(s => s.Usage.CacheReadInputTokens));
     }
 
     [Theory]
@@ -157,7 +160,13 @@ public sealed class DurableSettlementTests
             boundProfiles.Add(profile);
             return new FakeExpertRunner((_, context) =>
             {
-                usage.Add(new UsageDetails { InputTokenCount = 10, OutputTokenCount = 4 });
+                var details = new UsageDetails { InputTokenCount = 10, OutputTokenCount = 4 };
+                if (profile.Provider == "anthropic")
+                {
+                    var key = calls == 0 ? nameof(UsageAccumulator.CacheCreationInputTokens) : nameof(UsageAccumulator.CacheReadInputTokens);
+                    details.AdditionalCounts = new() { [key] = 5_000 };
+                }
+                usage.Add(details);
                 if (calls++ != 0) return new StepEnvelope("resumed answer");
                 context["tool_calls"] = (IReadOnlyList<FunctionCallContent>)[new FunctionCallContent("provider-call", "Read",
                     new Dictionary<string, object?> { ["file_path"] = "notes.txt" })];
