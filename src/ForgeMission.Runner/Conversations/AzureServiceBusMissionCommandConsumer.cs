@@ -227,7 +227,11 @@ public sealed class AzureServiceBusMissionCommandConsumer(
             runId: (command.RunId ?? command.CommandId).ToString("N"),
             segment: command.CommandId.ToString("N"),
             missionRef: command.MissionRef,
-            usage: new RunUsage(usage.InputTokens, usage.OutputTokens, elapsed.TotalSeconds, model));
+            usage: new RunUsage(usage.InputTokens, usage.OutputTokens, elapsed.TotalSeconds, model)
+            {
+                CacheCreationInputTokens = usage.CacheCreationInputTokens,
+                CacheReadInputTokens = usage.CacheReadInputTokens,
+            });
 
     private async Task ProcessDeadLetterAsync(ProcessMessageEventArgs args)
     {
