@@ -23,12 +23,17 @@ public sealed record RunSettlement(
 /// <summary>Cost signals the runner emits for one segment and Billing prices. The meter is
 /// <c>tokens + compute-seconds</c>; compute-seconds is wall-clock around the segment. <see cref="Model"/>
 /// is the provider model the segment ran on (the runner reports it so Billing can price at that
-/// model's rate); null/empty for exec-only missions with no LLM step.</summary>
+/// model's rate); null/empty for exec-only missions with no LLM step.
+/// <c>InputTokens</c> excludes the separately reported cache writes and reads.</summary>
 public sealed record RunUsage(
     long    InputTokens,
     long    OutputTokens,
     double  ComputeSeconds,
-    string? Model);
+    string? Model)
+{
+    public long CacheCreationInputTokens { get; init; }
+    public long CacheReadInputTokens { get; init; }
+}
 
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
 [JsonSerializable(typeof(RunSettlement))]

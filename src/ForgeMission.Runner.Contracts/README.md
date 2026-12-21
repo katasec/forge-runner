@@ -10,7 +10,7 @@ tags: [contracts, runner, settlement]
 
 ## Purpose
 
-Keep the Runner and Billing aligned on one typed settlement message (package `Katasec.Forge.Runner.Contracts` 0.4.0).
+Keep the Runner and Billing aligned on one typed settlement message (package `Katasec.Forge.Runner.Contracts` 0.5.0).
 
 ## Why this exists
 
@@ -19,7 +19,7 @@ The Runner reports what each run segment used; Billing decides the price and deb
 ## Owns
 
 - `RunSettlement`, the fact the Runner sends to Billing's `private-run-settlement` queue after every run segment (Phase 52.1), and its `IdempotencyToken` (`{RunId}:{Segment}`).
-- `RunUsage`, the usage signals a settlement carries: input tokens, output tokens, compute seconds and the provider model.
+- `RunUsage` carries ordinary input tokens, cache writes and reads, output tokens, compute seconds and the provider model.
 - `RunContractsContext`, the source-generated JSON context for `RunSettlement`.
 
 ## Does not own
@@ -50,6 +50,7 @@ flowchart LR
 ## Important flows and constraints
 
 - `RunUsage` is a signal for Billing to price, not a ledger change.
+- `InputTokens` excludes `CacheCreationInputTokens` and `CacheReadInputTokens`. Both cache counts default to zero for older settlements.
 - The Runner sends one settlement per durable command, so `Segment` is the command id. A paused-then-resumed turn settles once per command under the same `RunId`.
 - Billing debits once per `IdempotencyToken`, so a resent settlement is not charged twice.
 
