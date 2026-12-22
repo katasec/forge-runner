@@ -195,7 +195,10 @@ public sealed class AzureServiceBusMissionCommandConsumer(
             return (null, reason, defaultModel, runners);
         }
 
-        var alias = package!.ProviderProfileNames.SingleOrDefault() ?? DurableMissionPackageValidator.DefaultProviderProfile;
+        if (DurableModelSelection.IsClientProvider(package!.Input.Selection?.Provider))
+            return (package, null, null, runners);
+
+        var alias = package.ProviderProfileNames.SingleOrDefault() ?? DurableMissionPackageValidator.DefaultProviderProfile;
         var profile = ResolveProfile(alias, package.Input.Selection);
         if (profile is null)
             return (null, "The mission's provider is not configured for hosted execution.", null, runners);

@@ -357,6 +357,76 @@ public sealed class GenericDurableMissionProcessorTests
     }
 
     [Fact]
+    public async Task Client_resume_preserves_history_and_passes_the_previous_answer_to_the_next_expert()
+    {
+        var bus = new FakeConversationBus();
+        var package = Package(followUp: true, selection: new("codex-cli", "gpt-6.3-astra"));
+        var start = bus.Start(Launch(package), "question", EarlierTurns);
+        var processor = new MissionCommandProcessor(new ThrowingExpertRunner());
+        var waiting = await ProcessAsync(processor, start, null, bus);
+        var first = Assert.Single(bus.Facts, f => f.Kind == ConversationEventKind.MissionHandsRequested);
+        var resume = bus.Resume(start, first, "first answer");
+
+        var next = await ProcessAsync(processor, resume, waiting, bus);
+        var request = bus.Facts[^1].MissionHandsRequest!;
+        Assert.Equal(PipelineToolCall.ClientInference, request.ToolName);
+        Assert.Equal(resume.CommandId, request.TurnAttemptId);
+        var messages = JsonElement.Parse(bus.Text(request.Arguments)!).GetProperty("messages");
+        Assert.Equal(["my name is Ameer", "Hi Ameer", "first answer"],
+            messages.EnumerateArray().Skip(1).Select(m => m.GetProperty("text").GetString()));
+        var finish = bus.Resume(resume, bus.Facts[^1], "summary");
+        var terminal = await ProcessAsync(processor, finish, next, bus);
+
+        Assert.Equal(WorkerSessionPhase.Terminal, terminal.Phase);
+        Assert.Equal("summary", bus.Text(bus.Facts[^2].Text));
+        Assert.Equal(ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
+        Assert.DoesNotContain(bus.Facts, f => f.Kind == ConversationEventKind.ParticipantDelta);
+        Assert.Equal(2, bus.Facts.Count(f => f.Kind == ConversationEventKind.ParticipantStarted));
+    }
+
+    [Theory]
+    [InlineData("start-profile", "NoHands")]
+    [InlineData("resume-profile", "NoHands")]
+    [InlineData("wrong-call", "InvalidContinuation")]
+    [InlineData("blank", "nonblank")]
+    public async Task Client_inference_rejects_invalid_profile_or_reply_without_fallback(string fault, string reason)
+    {
+        var bus = new FakeConversationBus();
+        var package = Package(followUp: true, selection: new("claude-cli", "claude-opus-5-5"));
+        var start = bus.Start(Launch(package, fault == "start-profile" ? MissionHandsProfile.ProjectWorkspace : MissionHandsProfile.NoHands));
+        var processor = new MissionCommandProcessor(new ThrowingExpertRunner());
+        var state = await ProcessAsync(processor, start, null, bus);
+        if (fault != "start-profile")
+        {
+            var pause = Assert.Single(bus.Facts, f => f.Kind == ConversationEventKind.MissionHandsRequested);
+            var resume = bus.Resume(start, pause, fault == "blank" ? " " : "answer");
+            if (fault == "resume-profile") resume = resume with { Launch = start.Launch! with { Profile = MissionHandsProfile.ProjectWorkspaceAndTerminal } };
+            if (fault == "wrong-call") resume = resume with { ProviderToolCallId = "wrong" };
+            state = await ProcessAsync(processor, resume, state, bus);
+        }
+        Assert.Equal(WorkerSessionPhase.Terminal, state.Phase);
+        Assert.Equal(ConversationRunStatus.Failed, bus.Facts[^1].RunStatus);
+        Assert.Contains(reason, bus.Text(Assert.Single(bus.Facts, f => f.Kind == ConversationEventKind.Error).Reason));
+        Assert.DoesNotContain(bus.Facts, f => f.Kind == ConversationEventKind.ParticipantMessage);
+    }
+
+    [Fact]
+    public async Task Cancelled_client_resume_does_not_publish_the_reply_or_request_more_work()
+    {
+        var bus = new FakeConversationBus();
+        var start = bus.Start(Launch(Package(followUp: true, selection: new("codex-cli", "gpt-6.3-astra"))));
+        var processor = new MissionCommandProcessor(new ThrowingExpertRunner());
+        var waiting = await ProcessAsync(processor, start, null, bus);
+        var pause = Assert.Single(bus.Facts, f => f.Kind == ConversationEventKind.MissionHandsRequested);
+        var resume = bus.Resume(start, pause, "cancelled answer");
+        var before = bus.Sent.Count;
+        using var cancellation = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processor.ProcessAsync(resume, "dev", waiting,
+            (_, _) => cancellation.CancelAsync(), bus, bus.ReadAsync, cancellation.Token));
+        Assert.Equal(before, bus.Sent.Count);
+    }
+
+    [Fact]
     public async Task A_resumed_first_turn_keeps_the_goal_as_its_input()
     {
         var bus = new FakeConversationBus();
