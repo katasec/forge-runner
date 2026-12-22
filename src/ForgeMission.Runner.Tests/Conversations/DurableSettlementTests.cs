@@ -54,6 +54,46 @@ public sealed class DurableSettlementTests
     }
 
     [Theory]
+    [InlineData("codex-cli", "gpt-6.3-astra", false)]
+    [InlineData("claude-cli", "claude-opus-5-5", false)]
+    [InlineData("claude-cli", "claude-opus-5-5", true)]
+    public async Task Client_inference_settles_only_segment_compute_without_a_hosted_runner(string provider, string model, bool failed)
+    {
+        var bus = new FakeConversationBus();
+        var settlements = new RecordingPublisher();
+        var consumer = Consumer(bus, Reader(bus), settlements,
+            (_, _) => throw new InvalidOperationException("A client model must not create a hosted runner."));
+        var package = GenericDurableMissionProcessorTests.Package(profile: "review", selection: new(provider, model));
+        var start = bus.Start(GenericDurableMissionProcessorTests.Launch(package), member: Guid.NewGuid());
+        WorkerSessionState? session = null;
+        Assert.Equal(CommandDisposition.Complete, await ProcessAsync(consumer, start, () => session, s => session = s));
+        var paused = Assert.Single(bus.Facts, p => p.Kind == ConversationEventKind.MissionHandsRequested);
+        Assert.Equal(PipelineToolCall.ClientInference, paused.MissionHandsRequest!.ToolName);
+        Assert.Equal(WorkerSessionPhase.WaitingForHands, session!.Phase);
+        Assert.Single(settlements.Sent);
+
+        var resume = bus.Resume(start, paused, failed ? "private diagnostics" : "client answer", failed);
+        Assert.Equal(CommandDisposition.Complete, await ProcessAsync(consumer, resume, () => session, s => session = s));
+
+        Assert.Equal(failed ? ConversationRunStatus.Failed : ConversationRunStatus.Completed, bus.Facts[^1].RunStatus);
+        Assert.Equal([start.CommandId.ToString("N"), resume.CommandId.ToString("N")], settlements.Sent.Select(s => s.Segment));
+        Assert.All(settlements.Sent, segment =>
+        {
+            Assert.Equal(start.RunId!.Value.ToString("N"), segment.RunId);
+            Assert.True(segment.Usage.ComputeSeconds > 0);
+            Assert.Null(segment.Usage.Model);
+            Assert.Equal(0, segment.Usage.InputTokens);
+            Assert.Equal(0, segment.Usage.OutputTokens);
+            Assert.Equal(0, segment.Usage.CacheCreationInputTokens);
+            Assert.Equal(0, segment.Usage.CacheReadInputTokens);
+        });
+        if (failed)
+            Assert.DoesNotContain("private diagnostics", bus.Text(Assert.Single(bus.Facts, f => f.Kind == ConversationEventKind.Error).Reason));
+        else
+            Assert.Equal("client answer", bus.Text(bus.Facts[^2].Text));
+    }
+
+    [Theory]
     [InlineData("mismatched pair", "not supported")]
     [InlineData("mixed profiles", "exactly one reachable")]
     [InlineData("unconfigured alias", "not configured")]

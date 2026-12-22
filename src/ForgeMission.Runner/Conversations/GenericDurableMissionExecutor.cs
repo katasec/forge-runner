@@ -6,9 +6,8 @@ using Microsoft.Extensions.AI;
 namespace ForgeMission.Runner.Conversations;
 
 /// <summary>Executes one admitted immutable package through Core. It owns no package registry: the
-/// runner is bound to the package's reachable provider profile. Every run
-/// streams its tool-free, non-judge llm steps as live deltas (Phase 53.8), and carries the chat's
-/// earlier turns (Phase 58) on both a start and a resume: Core never checkpoints them.</summary>
+/// runner is bound to the package's reachable provider profile. Hosted LLM steps may stream,
+/// while client inference pauses for a reply. Both carry earlier turns on start and resume.</summary>
 internal sealed class GenericDurableMissionExecutor(IReadOnlyDictionary<string, IExpertRunner> runners)
 {
     public async Task<MissionResult> RunAsync(
@@ -22,10 +21,8 @@ internal sealed class GenericDurableMissionExecutor(IReadOnlyDictionary<string, 
     {
         var runner = new PipelineRunner(runners);
         BindExpertDirectories(package, workspace);
-        return await runner.RunAsync(package.Ast, package.Experts, new PipelineRunOptions(
-            package.Input.RootMissionName,
-            inputs,
-            OnTrace: trace, RootTools: RootTools(profile)) { StreamLlmDeltas = true, ChatHistory = history, ExecutionWorkspace = workspace }, ct);
+        return await runner.RunAsync(package.Ast, package.Experts,
+            Options(package, profile, history, workspace, trace, inputs), ct);
     }
 
     public async Task<MissionResult> ResumeAsync(ValidatedDurableMissionPackage package, MissionHandsProfile profile,
@@ -37,8 +34,24 @@ internal sealed class GenericDurableMissionExecutor(IReadOnlyDictionary<string, 
         return await runner.ResumeAsync(package.Ast, package.Experts, new PipelineResumeRequest(
             new PipelineContinuation(1, continuation), new PipelineToolResult(providerToolCallId,
                 toolFailed ? PipelineToolResultStatus.Failed : PipelineToolResultStatus.Succeeded, toolContent)),
-            new PipelineRunOptions(package.Input.RootMissionName, OnTrace: trace, RootTools: RootTools(profile))
-                { StreamLlmDeltas = true, ChatHistory = history, ExecutionWorkspace = workspace }, ct);
+            Options(package, profile, history, workspace, trace), ct);
+    }
+
+    private static PipelineRunOptions Options(ValidatedDurableMissionPackage package, MissionHandsProfile profile,
+        ChatHistory history, PipelineExecutionWorkspace? workspace, Func<PipelineTraceEvent, CancellationToken, Task> trace,
+        IReadOnlyDictionary<string, string>? inputs = null)
+    {
+        var client = DurableModelSelection.IsClientProvider(package.Input.Selection?.Provider);
+        if (client && profile != MissionHandsProfile.NoHands)
+            throw new InvalidOperationException("Client inference requires the NoHands profile.");
+
+        return new PipelineRunOptions(package.Input.RootMissionName, inputs, OnTrace: trace, RootTools: RootTools(profile))
+        {
+            ClientInference = client,
+            StreamLlmDeltas = !client,
+            ChatHistory = history,
+            ExecutionWorkspace = workspace,
+        };
     }
 
     internal static bool TryPackage(DurableMissionPackage? package,
@@ -51,7 +64,7 @@ internal sealed class GenericDurableMissionExecutor(IReadOnlyDictionary<string, 
             reason = "A generic durable execution requires an immutable package.";
             return false;
         }
-        if (package.Selection is { } selection && !selection.IsSupported())
+        if (package.Selection is { } selection && !DurableModelSelection.IsClientProvider(selection.Provider) && !selection.IsSupported())
         {
             reason = "The selected provider and model are not supported for hosted execution.";
             return false;
